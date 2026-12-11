@@ -1,0 +1,1123 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  LayoutGrid,
+  Users,
+  Wallet,
+  Trophy,
+  Edit3,
+  MapPin,
+  Cloud,
+  HardDrive,
+  UserCheck,
+  UserPlus,
+  LogOut,
+  Eye,
+  RefreshCw,
+} from 'lucide-react';
+import { BadmintonSession, Match, PublicSessionView } from './types';
+import { computePlayerStats } from './utils/matchmaking';
+import { buildPublicSessionView } from './utils/publicView';
+import {
+  AppState,
+  createNewSession,
+  generateId,
+  loadAppState,
+  saveAppState,
+  savePreferences,
+} from './utils/storage';
+import {
+  changeManagerPassword,
+  deleteSessionFromCloud,
+  fetchCloudBootstrap,
+  getSavedAuthUsername,
+  loginManagerAccount,
+  registerManagerAccount,
+  saveAuthSession,
+  saveSessionsToCloud,
+  SyncBackend,
+} from './utils/cloudApi';
+import { CourtsTab } from './components/CourtsTab';
+import { PlayersTab } from './components/PlayersTab';
+import { BillingTab } from './components/BillingTab';
+import { LeaderboardHistoryTab } from './components/LeaderboardHistoryTab';
+import { PublicViewerPortal } from './components/PublicViewerPortal';
+
+type TabKey = 'courts' | 'players' | 'billing' | 'leaderboard';
+
+export function App() {
+  const [appState, setAppState] = useState<AppState>(() => loadAppState());
+  const [activeTab, setActiveTab] = useState<TabKey>('courts');
+  const [toast, setToast] = useState<string | null>(null);
+  const [showSessionModal, setShowSessionModal] = useState(false);
+
+  // Cloud D1 & Account Auth state
+  const [syncBackend, setSyncBackend] = useState<SyncBackend>('checking');
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'saving' | 'synced' | 'error'>('idle');
+  const [accountConfigured, setAccountConfigured] = useState(false);
+  const [isAuthenticated, setIsAuthenticated] = useState(true);
+  const [adminUsername, setAdminUsername] = useState<string | null>(() =>
+    getSavedAuthUsername() || null,
+  );
+  const [cloudPublicView, setCloudPublicView] = useState<PublicSessionView | null>(null);
+  const [previewGuestMode, setPreviewGuestMode] = useState(false);
+
+  // Account Modal
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authUsernameInput, setAuthUsernameInput] = useState('');
+  const [authPasswordInput, setAuthPasswordInput] = useState('');
+  const [currentPasswordInput, setCurrentPasswordInput] = useState('');
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+
+  const pendingSyncTimer = useRef<number | null>(null);
+  const pendingSessionsMap = useRef<Map<string, BadmintonSession>>(new Map());
+  const latestStateRef = useRef(appState);
+  latestStateRef.current = appState;
+
+  const isPublicLocked =
+    syncBackend === 'cloud' && accountConfigured && !isAuthenticated;
+
+  useEffect(() => {
+    saveAppState(appState);
+  }, [appState]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 2600);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const activeSession = useMemo(() => {
+    return (
+      appState.sessions.find((s) => s.id === appState.activeSessionId) ??
+      appState.sessions[0]
+    );
+  }, [appState]);
+
+  const stats = useMemo(
+    () => computePlayerStats(activeSession.players, activeSession.matches),
+    [activeSession.players, activeSession.matches],
+  );
+
+  useEffect(() => {
+    savePreferences({
+      courtCount: activeSession.courtCount,
+      matchFormat: activeSession.matchFormat,
+      matchmakingMode: activeSession.matchmakingMode,
+    });
+  }, [
+    activeSession.courtCount,
+    activeSession.matchFormat,
+    activeSession.matchmakingMode,
+  ]);
+
+  const syncFromCloud = useCallback(async (isInitial = false) => {
+    const boot = await fetchCloudBootstrap();
+    if (boot.backend === 'local') {
+      setSyncBackend('local');
+      setAccountConfigured(false);
+      setIsAuthenticated(true);
+      return;
+    }
+
+    setSyncBackend('cloud');
+    setAccountConfigured(boot.accountConfigured);
+    setIsAuthenticated(boot.authenticated);
+    setCloudPublicView(boot.publicView);
+    if (boot.adminUsername) {
+      setAdminUsername(boot.adminUsername);
+    }
+
+    if (!boot.authenticated && boot.accountConfigured) {
+      // Token hết hạn hoặc chưa đăng nhập
+      saveAuthSession('', '');
+      setAdminUsername(null);
+      return;
+    }
+
+    if (boot.sessions.length > 0) {
+      const nextActiveId =
+        boot.activeSessionId &&
+        boot.sessions.some((s) => s.id === boot.activeSessionId)
+          ? boot.activeSessionId
+          : boot.sessions[0].id;
+      setAppState({
+        activeSessionId: nextActiveId,
+        sessions: boot.sessions,
+      });
+      if (boot.preferences) {
+        savePreferences(boot.preferences);
+      }
+      setSyncStatus('synced');
+    } else if (isInitial && !boot.accountConfigured) {
+      // DB mới tinh chưa có dữ liệu -> đẩy dữ liệu local hiện có lên D1
+      const current = latestStateRef.current;
+      const res = await saveSessionsToCloud({
+        sessions: current.sessions,
+        activeSessionId: current.activeSessionId,
+        preferences: {
+          courtCount: current.sessions[0]?.courtCount ?? 2,
+          matchFormat: current.sessions[0]?.matchFormat ?? 'doubles',
+          matchmakingMode: current.sessions[0]?.matchmakingMode ?? 'fair_mix',
+        },
+      });
+      setSyncStatus(res.ok ? 'synced' : 'error');
+    } else {
+      setSyncStatus('synced');
+    }
+  }, []);
+
+  useEffect(() => {
+    void syncFromCloud(true);
+  }, [syncFromCloud]);
+
+  // Tự động làm mới mỗi 15 giây khi ở cổng xem công khai trên Cloud
+  useEffect(() => {
+    if (!isPublicLocked) return;
+    const timer = window.setInterval(() => {
+      void syncFromCloud(false);
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [isPublicLocked, syncFromCloud]);
+
+  const flushCloudQueue = useCallback(
+    async (explicitActiveId?: string, replaceAll = false) => {
+      if (syncBackend !== 'cloud' || isPublicLocked) return;
+      const toSave = Array.from(pendingSessionsMap.current.values());
+      if (toSave.length === 0 && !replaceAll) return;
+      pendingSessionsMap.current.clear();
+
+      setSyncStatus('saving');
+      const current = latestStateRef.current;
+      const currentActive =
+        current.sessions.find(
+          (s) => s.id === (explicitActiveId ?? current.activeSessionId),
+        ) ?? current.sessions[0];
+
+      const res = await saveSessionsToCloud({
+        sessions: replaceAll ? current.sessions : toSave,
+        activeSessionId: explicitActiveId ?? current.activeSessionId,
+        preferences: currentActive
+          ? {
+              courtCount: currentActive.courtCount,
+              matchFormat: currentActive.matchFormat,
+              matchmakingMode: currentActive.matchmakingMode,
+            }
+          : undefined,
+        replaceAll,
+      });
+
+      if (res.ok) {
+        setSyncStatus('synced');
+      } else {
+        setSyncStatus('error');
+        if (res.status === 401) {
+          saveAuthSession('', '');
+          setIsAuthenticated(false);
+          setShowAuthModal(true);
+        }
+        setToast(res.error ?? 'Lỗi đồng bộ Cloudflare D1');
+      }
+    },
+    [syncBackend, isPublicLocked],
+  );
+
+  const scheduleCloudSave = useCallback(
+    (sessionsToQueue: BadmintonSession[], immediate = false, nextActiveId?: string) => {
+      if (syncBackend !== 'cloud' || isPublicLocked) return;
+      for (const s of sessionsToQueue) {
+        pendingSessionsMap.current.set(s.id, s);
+      }
+      if (pendingSyncTimer.current) {
+        window.clearTimeout(pendingSyncTimer.current);
+        pendingSyncTimer.current = null;
+      }
+      if (immediate) {
+        void flushCloudQueue(nextActiveId);
+      } else {
+        setSyncStatus('saving');
+        pendingSyncTimer.current = window.setTimeout(() => {
+          void flushCloudQueue(nextActiveId);
+        }, 450);
+      }
+    },
+    [syncBackend, isPublicLocked, flushCloudQueue],
+  );
+
+  const updateActiveSession = (
+    updater: (prev: BadmintonSession) => BadmintonSession,
+  ) => {
+    setAppState((prev) => {
+      let updatedSession: BadmintonSession | null = null;
+      const nextSessions = prev.sessions.map((s) => {
+        if (s.id === activeSession.id) {
+          updatedSession = updater(s);
+          return updatedSession;
+        }
+        return s;
+      });
+      if (updatedSession) {
+        scheduleCloudSave([updatedSession], false, prev.activeSessionId);
+      }
+      return {
+        ...prev,
+        sessions: nextSessions,
+      };
+    });
+  };
+
+  const handleStartMatches = (
+    lineups: Array<{ courtNumber: number; teamA: string[]; teamB: string[] }>,
+  ) => {
+    updateActiveSession((prev) => {
+      let nextSeq = prev.matches.reduce(
+        (max, m) => Math.max(max, m.sequence),
+        0,
+      );
+      const newMatches: Match[] = lineups.map((item) => {
+        nextSeq += 1;
+        return {
+          id: generateId(),
+          sequence: nextSeq,
+          courtNumber: item.courtNumber,
+          teamA: item.teamA,
+          teamB: item.teamB,
+          scoreA: 0,
+          scoreB: 0,
+          status: 'playing',
+          startedAt: Date.now(),
+        };
+      });
+      return {
+        ...prev,
+        updatedAt: Date.now(),
+        matches: [...prev.matches, ...newMatches],
+      };
+    });
+    setToast(
+      lineups.length > 1
+        ? `Đã ghép ${lineups.length} sân đấu!`
+        : `Đã bắt đầu trận trên Sân ${lineups[0].courtNumber}!`,
+    );
+  };
+
+  const handleFinishMatch = (matchId: string) => {
+    updateActiveSession((prev) => ({
+      ...prev,
+      updatedAt: Date.now(),
+      matches: prev.matches.map((m) =>
+        m.id === matchId
+          ? { ...m, status: 'finished', finishedAt: Date.now() }
+          : m,
+      ),
+    }));
+    setToast('Đã lưu kết quả trận đấu');
+  };
+
+  const handleCancelMatch = (matchId: string) => {
+    updateActiveSession((prev) => ({
+      ...prev,
+      updatedAt: Date.now(),
+      matches: prev.matches.filter((m) => m.id !== matchId),
+    }));
+    setToast('Đã hủy trận đấu');
+  };
+
+  const handleUpdateScore = (matchId: string, side: 'A' | 'B', value: number) => {
+    updateActiveSession((prev) => ({
+      ...prev,
+      updatedAt: Date.now(),
+      matches: prev.matches.map((m) => {
+        if (m.id !== matchId) return m;
+        return side === 'A' ? { ...m, scoreA: value } : { ...m, scoreB: value };
+      }),
+    }));
+  };
+
+  const handleSwapMatchPlayers = (
+    matchId: string,
+    teamA: string[],
+    teamB: string[],
+  ) => {
+    updateActiveSession((prev) => ({
+      ...prev,
+      updatedAt: Date.now(),
+      matches: prev.matches.map((m) =>
+        m.id === matchId ? { ...m, teamA, teamB } : m,
+      ),
+    }));
+  };
+
+  const handleUpdateFinishedScore = (
+    matchId: string,
+    scoreA: number,
+    scoreB: number,
+  ) => {
+    updateActiveSession((prev) => ({
+      ...prev,
+      updatedAt: Date.now(),
+      matches: prev.matches.map((m) =>
+        m.id === matchId ? { ...m, scoreA, scoreB } : m,
+      ),
+    }));
+    setToast('Đã cập nhật tỷ số');
+  };
+
+  const handleCreateSession = (title: string, carryOverPlayers: boolean) => {
+    const cleanTitle =
+      title.trim() ||
+      `Đợt ${appState.sessions.length + 1} - ${new Date().toLocaleDateString('vi-VN')}`;
+    const newSession = createNewSession(
+      cleanTitle,
+      carryOverPlayers ? activeSession.players : [],
+      carryOverPlayers
+        ? {
+            courtInputMode: activeSession.billing.courtInputMode,
+            courtTotalAmount: activeSession.billing.courtTotalAmount,
+            courtHours: activeSession.billing.courtHours,
+            courtHourlyRate: activeSession.billing.courtHourlyRate,
+            shuttlePrice: activeSession.billing.shuttlePrice,
+            guestPricingMode: activeSession.billing.guestPricingMode,
+            guestFixedAmount: activeSession.billing.guestFixedAmount,
+            guestMultiplier: activeSession.billing.guestMultiplier,
+            roundTo: activeSession.billing.roundTo,
+            bankNote: activeSession.billing.bankNote,
+          }
+        : undefined,
+      carryOverPlayers ? activeSession.courtCount : undefined,
+    );
+
+    const now = Date.now();
+    const archivedCurrent: BadmintonSession = {
+      ...activeSession,
+      isArchived: true,
+      endedAt: activeSession.endedAt ?? now,
+      updatedAt: now,
+    };
+
+    setAppState((prev) => ({
+      activeSessionId: newSession.id,
+      sessions: [
+        newSession,
+        ...prev.sessions.map((s) =>
+          s.id === activeSession.id ? archivedCurrent : s,
+        ),
+      ],
+    }));
+
+    scheduleCloudSave([newSession, archivedCurrent], true, newSession.id);
+    setToast(`Đã lưu "${activeSession.title}" & mở "${cleanTitle}"`);
+  };
+
+  const handleDeleteSession = (id: string) => {
+    setAppState((prev) => {
+      const remaining = prev.sessions.filter((s) => s.id !== id);
+      if (remaining.length === 0) return prev;
+      return {
+        activeSessionId:
+          prev.activeSessionId === id ? remaining[0].id : prev.activeSessionId,
+        sessions: remaining,
+      };
+    });
+    if (syncBackend === 'cloud') {
+      void deleteSessionFromCloud(id).then((res) => {
+        if (!res.ok) {
+          setToast(res.error ?? 'Lỗi xóa đợt trên D1');
+          void syncFromCloud(false);
+        }
+      });
+    }
+    setToast('Đã xóa buổi đánh');
+  };
+
+  const handleSelectSession = (id: string) => {
+    setAppState((prev) => {
+      if (syncBackend === 'cloud') {
+        const target = prev.sessions.find((s) => s.id === id);
+        if (target) {
+          scheduleCloudSave([target], true, id);
+        }
+      }
+      return { ...prev, activeSessionId: id };
+    });
+    setToast('Đã chuyển buổi đánh');
+  };
+
+  const handleExportBackup = () => {
+    const blob = new Blob([JSON.stringify(appState, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `caulong-backup-${activeSession.date}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setToast('Đã xuất file sao lưu JSON');
+  };
+
+  const handleImportBackup = (jsonText: string) => {
+    try {
+      const parsed = JSON.parse(jsonText) as AppState;
+      if (
+        !parsed ||
+        !Array.isArray(parsed.sessions) ||
+        parsed.sessions.length === 0
+      ) {
+        setToast('File backup không hợp lệ');
+        return;
+      }
+      const nextActive = parsed.activeSessionId || parsed.sessions[0].id;
+      setAppState({
+        activeSessionId: nextActive,
+        sessions: parsed.sessions,
+      });
+      if (syncBackend === 'cloud') {
+        void saveSessionsToCloud({
+          sessions: parsed.sessions,
+          activeSessionId: nextActive,
+          replaceAll: true,
+        }).then((res) => {
+          setSyncStatus(res.ok ? 'synced' : 'error');
+        });
+      }
+      setToast(`Đã khôi phục ${parsed.sessions.length} buổi đánh!`);
+    } catch {
+      setToast('Không đọc được file JSON');
+    }
+  };
+
+  const handleLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthBusy(true);
+    setAuthError(null);
+    const res = await loginManagerAccount({
+      username: authUsernameInput,
+      password: authPasswordInput,
+    });
+    setAuthBusy(false);
+    if (!res.ok || !res.token || !res.username) {
+      setAuthError(res.error ?? 'Đăng nhập thất bại');
+      return;
+    }
+    saveAuthSession(res.token, res.username);
+    setAdminUsername(res.username);
+    setIsAuthenticated(true);
+    setPreviewGuestMode(false);
+    setAuthPasswordInput('');
+    setShowAuthModal(false);
+    setToast(`Xin chào @${res.username}!`);
+    void syncFromCloud(false);
+  };
+
+  const handleRegisterSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthBusy(true);
+    setAuthError(null);
+    const res = await registerManagerAccount({
+      username: authUsernameInput,
+      password: authPasswordInput,
+    });
+    setAuthBusy(false);
+    if (!res.ok || !res.token || !res.username) {
+      setAuthError(res.error ?? 'Không thể tạo tài khoản');
+      return;
+    }
+    saveAuthSession(res.token, res.username);
+    setAccountConfigured(true);
+    setAdminUsername(res.username);
+    setIsAuthenticated(true);
+    setAuthPasswordInput('');
+    setShowAuthModal(false);
+    setToast(`Đã tạo Acc quản lý @${res.username}!`);
+  };
+
+  const handleChangePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthBusy(true);
+    setAuthError(null);
+    const res = await changeManagerPassword({
+      currentPassword: currentPasswordInput,
+      newPassword: newPasswordInput,
+    });
+    setAuthBusy(false);
+    if (!res.ok || !res.token || !res.username) {
+      setAuthError(res.error ?? 'Không thể đổi mật khẩu');
+      return;
+    }
+    saveAuthSession(res.token, res.username);
+    setCurrentPasswordInput('');
+    setNewPasswordInput('');
+    setShowAuthModal(false);
+    setToast('Đã đổi mật khẩu thành công!');
+  };
+
+  const handleLogout = () => {
+    saveAuthSession('', '');
+    setIsAuthenticated(false);
+    setAdminUsername(null);
+    setCloudPublicView(buildPublicSessionView(activeSession));
+    setShowAuthModal(false);
+    setToast('Đã đăng xuất Acc quản lý');
+  };
+
+  const playingMatches = activeSession.matches.filter(
+    (m) => m.status === 'playing',
+  );
+  const playingCount = playingMatches.length;
+  const maxPlayingCourt = playingMatches.reduce(
+    (max, m) => Math.max(max, m.courtNumber),
+    0,
+  );
+
+  const handleSetModalCourtCount = (rawValue: number) => {
+    const next = Math.max(1, Math.min(20, Math.round(rawValue || 1)));
+    if (next < maxPlayingCourt) {
+      setToast(`Sân ${maxPlayingCourt} đang thi đấu, hãy kết thúc trận trước khi giảm`);
+      return;
+    }
+    updateActiveSession((prev) => ({
+      ...prev,
+      courtCount: next,
+      updatedAt: Date.now(),
+    }));
+  };
+
+  const renderAuthModal = () =>
+    showAuthModal ? (
+      <div
+        className="modal-backdrop"
+        onClick={() => setShowAuthModal(false)}
+      >
+        <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
+          <div className="card-header">
+            <h3 className="card-title">
+              {isPublicLocked
+                ? 'Đăng nhập Acc Quản lý'
+                : !accountConfigured
+                  ? 'Tạo Acc Quản lý CLB'
+                  : `Tài khoản @${adminUsername ?? 'admin'}`}
+            </h3>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setShowAuthModal(false)}
+            >
+              Đóng
+            </button>
+          </div>
+
+          {authError && (
+            <div
+              style={{
+                background: 'var(--danger-soft)',
+                color: 'var(--danger)',
+                padding: '8px 10px',
+                borderRadius: 10,
+                fontSize: 13,
+                fontWeight: 600,
+                marginBottom: 12,
+              }}
+            >
+              {authError}
+            </div>
+          )}
+
+          {isPublicLocked ? (
+            <form onSubmit={handleLoginSubmit}>
+              <p style={{ margin: '0 0 10px', fontSize: 13, color: 'var(--text-muted)' }}>
+                Đăng nhập bằng tài khoản quản lý để ghép đôi, chỉnh sửa người chơi, chia tiền và lưu đợt chơi.
+              </p>
+              <div style={{ marginBottom: 10 }}>
+                <label className="field-label">Tên đăng nhập</label>
+                <input
+                  className="input"
+                  type="text"
+                  autoFocus
+                  placeholder="VD: admin"
+                  value={authUsernameInput}
+                  onChange={(e) => setAuthUsernameInput(e.target.value)}
+                />
+              </div>
+              <div style={{ marginBottom: 12 }}>
+                <label className="field-label">Mật khẩu</label>
+                <input
+                  className="input"
+                  type="password"
+                  placeholder="Nhập mật khẩu..."
+                  value={authPasswordInput}
+                  onChange={(e) => setAuthPasswordInput(e.target.value)}
+                />
+              </div>
+              <button
+                type="submit"
+                className="btn btn-primary btn-block"
+                disabled={
+                  authBusy || !authUsernameInput.trim() || !authPasswordInput
+                }
+              >
+                {authBusy ? 'Đang đăng nhập...' : 'Đăng nhập'}
+              </button>
+            </form>
+          ) : !accountConfigured ? (
+            <form onSubmit={handleRegisterSubmit}>
+              <p style={{ margin: '0 0 10px', fontSize: 13, color: 'var(--text-muted)' }}>
+                Tạo tài khoản quản lý CLB trên Cloudflare D1. Sau khi tạo, chỉ ai có Acc mới vào chỉnh sửa được; người khác chỉ nhấn xem được Lịch thi đấu & Chia tiền.
+              </p>
+              <div style={{ marginBottom: 10 }}>
+                <label className="field-label">Tên đăng nhập (ít nhất 3 ký tự)</label>
+                <input
+                  className="input"
+                  type="text"
+                  autoFocus
+                  placeholder="VD: admin"
+                  value={authUsernameInput}
+                  onChange={(e) => setAuthUsernameInput(e.target.value)}
+                />
+              </div>
+              <div style={{ marginBottom: 12 }}>
+                <label className="field-label">Mật khẩu (ít nhất 4 ký tự)</label>
+                <input
+                  className="input"
+                  type="password"
+                  placeholder="Nhập mật khẩu..."
+                  value={authPasswordInput}
+                  onChange={(e) => setAuthPasswordInput(e.target.value)}
+                />
+              </div>
+              <button
+                type="submit"
+                className="btn btn-primary btn-block"
+                disabled={
+                  authBusy ||
+                  authUsernameInput.trim().length < 3 ||
+                  authPasswordInput.length < 4
+                }
+              >
+                {authBusy ? 'Đang tạo...' : 'Tạo Acc Quản lý ngay'}
+              </button>
+            </form>
+          ) : (
+            <div>
+              <form onSubmit={handleChangePasswordSubmit} style={{ marginBottom: 12 }}>
+                <div className="field-label" style={{ marginBottom: 8 }}>
+                  Đổi mật khẩu tài khoản
+                </div>
+                <div style={{ marginBottom: 8 }}>
+                  <input
+                    className="input"
+                    type="password"
+                    placeholder="Mật khẩu hiện tại"
+                    value={currentPasswordInput}
+                    onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                  />
+                </div>
+                <div style={{ marginBottom: 10 }}>
+                  <input
+                    className="input"
+                    type="password"
+                    placeholder="Mật khẩu mới (tối thiểu 4 ký tự)"
+                    value={newPasswordInput}
+                    onChange={(e) => setNewPasswordInput(e.target.value)}
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="btn btn-primary btn-block"
+                  disabled={
+                    authBusy || !currentPasswordInput || newPasswordInput.length < 4
+                  }
+                >
+                  {authBusy ? 'Đang cập nhật...' : 'Đổi mật khẩu'}
+                </button>
+              </form>
+
+              <button
+                type="button"
+                className="btn btn-secondary btn-block"
+                style={{ marginBottom: 8 }}
+                onClick={() => {
+                  setShowAuthModal(false);
+                  setPreviewGuestMode(true);
+                }}
+              >
+                <Eye size={15} />
+                Xem thử giao diện Khách (Lịch & Chia tiền)
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-danger-soft btn-block"
+                onClick={handleLogout}
+              >
+                <LogOut size={15} />
+                Đăng xuất Acc
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    ) : null;
+
+  // Khi chưa đăng nhập Acc (trên Cloud D1) hoặc đang xem thử giao diện Khách:
+  // Chỉ hiển thị 2 mục nhấn vào xem: Lịch thi đấu / Chia cặp & Chia tiền
+  if (isPublicLocked || previewGuestMode) {
+    const viewToShow = previewGuestMode
+      ? buildPublicSessionView(activeSession)
+      : cloudPublicView;
+
+    return (
+      <>
+        {toast && <div className="toast">{toast}</div>}
+        <PublicViewerPortal
+          view={viewToShow}
+          onRefresh={() => {
+            void syncFromCloud(false);
+            setToast('Đã cập nhật dữ liệu mới nhất');
+          }}
+          onOpenLogin={() => {
+            setAuthError(null);
+            setShowAuthModal(true);
+          }}
+          onNotify={(msg) => setToast(msg)}
+          isPreview={previewGuestMode}
+          onExitPreview={() => setPreviewGuestMode(false)}
+        />
+        {renderAuthModal()}
+      </>
+    );
+  }
+
+  return (
+    <div className="app-shell">
+      {toast && <div className="toast">{toast}</div>}
+
+      <header className="top-header">
+        <div className="top-header-row">
+          <div className="brand-title">
+            <div className="brand-badge">
+              <img src="/icon.svg" alt="" width={24} height={24} />
+            </div>
+            <button
+              type="button"
+              className="session-title-btn"
+              onClick={() => setShowSessionModal(true)}
+            >
+              <span className="session-title-main">
+                {activeSession.title} <Edit3 size={12} style={{ opacity: 0.8 }} />
+              </span>
+              <span className="session-title-sub">
+                {activeSession.date} · {activeSession.players.filter((p) => p.isActive).length}{' '}
+                người sẵn sàng
+              </span>
+            </button>
+          </div>
+
+          <div className="header-pills">
+            {syncBackend === 'cloud' ? (
+              <>
+                <button
+                  type="button"
+                  className="header-pill"
+                  onClick={() => {
+                    void syncFromCloud(false);
+                    setToast('Đã làm mới từ Cloudflare D1');
+                  }}
+                  title="Làm mới từ D1"
+                >
+                  {syncStatus === 'saving' ? (
+                    <RefreshCw size={12} />
+                  ) : (
+                    <Cloud size={13} />
+                  )}
+                  <span>
+                    {syncStatus === 'saving'
+                      ? 'Lưu...'
+                      : syncStatus === 'error'
+                        ? 'Lỗi'
+                        : 'D1'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="header-pill"
+                  onClick={() => {
+                    setAuthError(null);
+                    setShowAuthModal(true);
+                  }}
+                >
+                  {accountConfigured ? (
+                    <>
+                      <UserCheck size={12} />
+                      <span>@{adminUsername ?? 'acc'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <UserPlus size={12} />
+                      <span>Tạo Acc</span>
+                    </>
+                  )}
+                </button>
+              </>
+            ) : (
+              <>
+                <span className="header-pill" title="Lưu trên trình duyệt">
+                  <HardDrive size={12} />
+                  Local
+                </span>
+                <button
+                  type="button"
+                  className="header-pill"
+                  onClick={() => setPreviewGuestMode(true)}
+                  title="Xem thử chế độ Khách (Lịch & Chia tiền)"
+                >
+                  <Eye size={12} />
+                  <span>Khách</span>
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              className="header-pill"
+              onClick={() => setShowSessionModal(true)}
+            >
+              <MapPin size={13} />
+              {activeSession.courtCount} sân
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="main-content">
+        {syncBackend === 'cloud' && !accountConfigured && (
+          <div
+            className="card"
+            style={{
+              background: '#ecfdf5',
+              borderColor: '#6ee7b7',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              padding: '10px 12px',
+            }}
+          >
+            <div style={{ fontSize: 12.5, color: '#065f46' }}>
+              <strong>Chưa tạo Acc quản lý:</strong> Tạo tài khoản để khóa quyền sửa, chỉ cho khách nhấn xem Lịch & Chia tiền.
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              style={{ flexShrink: 0 }}
+              onClick={() => {
+                setAuthError(null);
+                setShowAuthModal(true);
+              }}
+            >
+              <UserPlus size={13} />
+              Tạo Acc
+            </button>
+          </div>
+        )}
+
+        {activeTab === 'courts' && (
+          <CourtsTab
+            session={activeSession}
+            stats={stats}
+            onUpdateSession={updateActiveSession}
+            onStartMatches={handleStartMatches}
+            onFinishMatch={handleFinishMatch}
+            onCancelMatch={handleCancelMatch}
+            onUpdateScore={handleUpdateScore}
+            onSwapMatchPlayers={handleSwapMatchPlayers}
+            onGoToPlayersTab={() => setActiveTab('players')}
+            onNotify={(msg) => setToast(msg)}
+            onSaveWaveAndNew={handleCreateSession}
+          />
+        )}
+
+        {activeTab === 'players' && (
+          <PlayersTab
+            session={activeSession}
+            stats={stats}
+            onUpdateSession={updateActiveSession}
+            onNotify={(msg) => setToast(msg)}
+          />
+        )}
+
+        {activeTab === 'billing' && (
+          <BillingTab
+            session={activeSession}
+            stats={stats}
+            onUpdateSession={updateActiveSession}
+            onNotify={(msg) => setToast(msg)}
+          />
+        )}
+
+        {activeTab === 'leaderboard' && (
+          <LeaderboardHistoryTab
+            sessions={appState.sessions}
+            activeSession={activeSession}
+            stats={stats}
+            onSelectSession={handleSelectSession}
+            onCreateSession={handleCreateSession}
+            onDeleteSession={handleDeleteSession}
+            onUpdateMatchScore={handleUpdateFinishedScore}
+            onDeleteMatch={handleCancelMatch}
+            onExportBackup={handleExportBackup}
+            onImportBackup={handleImportBackup}
+          />
+        )}
+      </main>
+
+      <nav className="bottom-nav" aria-label="Điều hướng chính">
+        <div className="bottom-nav-inner">
+          <button
+            type="button"
+            className={`nav-item ${activeTab === 'courts' ? 'active' : ''}`}
+            onClick={() => setActiveTab('courts')}
+          >
+            <LayoutGrid size={20} />
+            <span>
+              Sân đấu{playingCount > 0 ? ` (${playingCount})` : ''}
+            </span>
+          </button>
+          <button
+            type="button"
+            className={`nav-item ${activeTab === 'players' ? 'active' : ''}`}
+            onClick={() => setActiveTab('players')}
+          >
+            <Users size={20} />
+            <span>Người ({activeSession.players.length})</span>
+          </button>
+          <button
+            type="button"
+            className={`nav-item ${activeTab === 'billing' ? 'active' : ''}`}
+            onClick={() => setActiveTab('billing')}
+          >
+            <Wallet size={20} />
+            <span>Chia tiền</span>
+          </button>
+          <button
+            type="button"
+            className={`nav-item ${activeTab === 'leaderboard' ? 'active' : ''}`}
+            onClick={() => setActiveTab('leaderboard')}
+          >
+            <Trophy size={20} />
+            <span>Xếp hạng</span>
+          </button>
+        </div>
+      </nav>
+
+      {/* Modal thiết lập nhanh buổi đánh */}
+      {showSessionModal && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setShowSessionModal(false)}
+        >
+          <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <h3 className="card-title">Thiết lập buổi đánh</h3>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setShowSessionModal(false)}
+              >
+                Đóng
+              </button>
+            </div>
+
+            <div style={{ marginBottom: 12 }}>
+              <label className="field-label">Tên buổi đánh</label>
+              <input
+                className="input"
+                type="text"
+                value={activeSession.title}
+                onChange={(e) =>
+                  updateActiveSession((prev) => ({
+                    ...prev,
+                    title: e.target.value,
+                    updatedAt: Date.now(),
+                  }))
+                }
+              />
+            </div>
+
+            <div style={{ marginBottom: 12 }}>
+              <label className="field-label">Ngày</label>
+              <input
+                className="input"
+                type="date"
+                value={activeSession.date}
+                onChange={(e) =>
+                  updateActiveSession((prev) => ({
+                    ...prev,
+                    date: e.target.value,
+                    updatedAt: Date.now(),
+                  }))
+                }
+              />
+            </div>
+
+            <div style={{ marginBottom: 14 }}>
+              <span className="field-label">Số lượng sân thuê (1–20)</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={activeSession.courtCount <= Math.max(1, maxPlayingCourt)}
+                  onClick={() => handleSetModalCourtCount(activeSession.courtCount - 1)}
+                >
+                  −
+                </button>
+                <input
+                  className="input tabular-nums"
+                  type="number"
+                  min={Math.max(1, maxPlayingCourt)}
+                  max={20}
+                  value={activeSession.courtCount}
+                  onChange={(e) => handleSetModalCourtCount(Number(e.target.value))}
+                  style={{ width: 80, textAlign: 'center', fontWeight: 700 }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={activeSession.courtCount >= 20}
+                  onClick={() => handleSetModalCourtCount(activeSession.courtCount + 1)}
+                >
+                  +
+                </button>
+              </div>
+              <div className="chip-row">
+                {[1, 2, 3, 4, 5, 6].map((num) => (
+                  <button
+                    key={num}
+                    type="button"
+                    className={`chip ${activeSession.courtCount === num ? 'active' : ''}`}
+                    onClick={() => handleSetModalCourtCount(num)}
+                  >
+                    {num} sân
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-primary btn-block"
+              onClick={() => setShowSessionModal(false)}
+            >
+              Xong
+            </button>
+          </div>
+        </div>
+      )}
+
+      {renderAuthModal()}
+    </div>
+  );
+}
+
+export default App;

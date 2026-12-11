@@ -1,0 +1,1084 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Shuffle,
+  Play,
+  CheckCircle2,
+  XCircle,
+  Users,
+  Sparkles,
+  UserPlus,
+  PauseCircle,
+  PlayCircle,
+  ArrowLeftRight,
+  SlidersHorizontal,
+  History,
+  Archive,
+} from 'lucide-react';
+import {
+  BadmintonSession,
+  Match,
+  MatchmakingMode,
+  Player,
+  PlayerStats,
+} from '../types';
+import {
+  getFreeCourts,
+  suggestAllFreeCourts,
+  suggestMatchForCourt,
+} from '../utils/matchmaking';
+
+interface CourtsTabProps {
+  session: BadmintonSession;
+  stats: Record<string, PlayerStats>;
+  onUpdateSession: (updater: (prev: BadmintonSession) => BadmintonSession) => void;
+  onStartMatches: (
+    lineups: Array<{ courtNumber: number; teamA: string[]; teamB: string[] }>,
+  ) => void;
+  onFinishMatch: (matchId: string) => void;
+  onCancelMatch: (matchId: string) => void;
+  onUpdateScore: (matchId: string, side: 'A' | 'B', value: number) => void;
+  onSwapMatchPlayers: (
+    matchId: string,
+    teamA: string[],
+    teamB: string[],
+  ) => void;
+  onGoToPlayersTab: () => void;
+  onNotify: (msg: string) => void;
+  onSaveWaveAndNew: (nextTitle: string, carryOverPlayers: boolean) => void;
+}
+
+const MODE_OPTIONS: Array<{ value: MatchmakingMode; label: string; desc: string }> = [
+  {
+    value: 'fair_mix',
+    label: 'Ghép tự do (Đều trận)',
+    desc: 'Ghép ngẫu nhiên không xét trình độ, vẫn đảm bảo đều số trận & đổi cặp liên tục',
+  },
+  {
+    value: 'balanced_teams',
+    label: 'Theo trình · Kèo cân',
+    desc: 'Số trận bằng nhau + chia 2 đội có tổng điểm trình cân nhau nhất',
+  },
+  {
+    value: 'skill_tier',
+    label: 'Theo trình · Cùng trình',
+    desc: 'Số trận bằng nhau + ưu tiên xếp người ngang trình vào cùng sân',
+  },
+];
+
+export const CourtsTab: React.FC<CourtsTabProps> = ({
+  session,
+  stats,
+  onUpdateSession,
+  onStartMatches,
+  onFinishMatch,
+  onCancelMatch,
+  onUpdateScore,
+  onSwapMatchPlayers,
+  onGoToPlayersTab,
+  onNotify,
+  onSaveWaveAndNew,
+}) => {
+  const [showSaveWaveModal, setShowSaveWaveModal] = useState(false);
+  const [nextWaveTitle, setNextWaveTitle] = useState('');
+  const [carryOverNext, setCarryOverNext] = useState(true);
+  const [swapTarget, setSwapTarget] = useState<{
+    matchId: string;
+    playerId: string;
+  } | null>(null);
+
+  const [manualCourt, setManualCourt] = useState<number | null>(null);
+  const [manualTeamA, setManualTeamA] = useState<string[]>([]);
+  const [manualTeamB, setManualTeamB] = useState<string[]>([]);
+
+  const playerMap = useMemo(() => {
+    const map = new Map<string, Player>();
+    for (const p of session.players) map.set(p.id, p);
+    return map;
+  }, [session.players]);
+
+  const neededPerCourt = session.matchFormat === 'singles' ? 2 : 4;
+  const activePlayers = session.players.filter((p) => p.isActive);
+  const playingMatches = session.matches.filter((m) => m.status === 'playing');
+  const freeCourts = getFreeCourts(session);
+
+  const waitingPlayers = useMemo(() => {
+    return activePlayers
+      .filter((p) => !stats[p.id]?.isCurrentlyPlaying)
+      .sort((a, b) => {
+        const sa = stats[a.id];
+        const sb = stats[b.id];
+        if (sa.matchesPlayed !== sb.matchesPlayed) {
+          return sa.matchesPlayed - sb.matchesPlayed;
+        }
+        return sa.lastPlayedSequence - sb.lastPlayedSequence;
+      });
+  }, [activePlayers, stats]);
+
+  const restingPlayers = session.players.filter((p) => !p.isActive);
+  const finishedMatches = useMemo(() => {
+    return [...session.matches]
+      .filter((m) => m.status === 'finished')
+      .sort((a, b) => b.sequence - a.sequence);
+  }, [session.matches]);
+
+  const formatTime = (ts?: number) => {
+    if (!ts) return '';
+    return new Date(ts).toLocaleTimeString('vi-VN', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
+
+  const handleAutoAll = () => {
+    const suggestions = suggestAllFreeCourts(session);
+    if (suggestions.length > 0) {
+      onStartMatches(
+        suggestions.map((s) => ({
+          courtNumber: s.courtNumber,
+          teamA: s.teamA,
+          teamB: s.teamB,
+        })),
+      );
+    }
+  };
+
+  const handleAutoSingleCourt = (courtNumber: number) => {
+    const suggestion = suggestMatchForCourt(session, courtNumber);
+    if (suggestion) {
+      onStartMatches([
+        {
+          courtNumber: suggestion.courtNumber,
+          teamA: suggestion.teamA,
+          teamB: suggestion.teamB,
+        },
+      ]);
+    }
+  };
+
+  const handleRerollCourt = (match: Match) => {
+    // Tạm bỏ trận đang đánh để tính lại gợi ý mới cho sân này
+    const tempSession: BadmintonSession = {
+      ...session,
+      matches: session.matches.filter((m) => m.id !== match.id),
+    };
+    const suggestion = suggestMatchForCourt(
+      tempSession,
+      match.courtNumber,
+      new Set(),
+      Math.floor(Math.random() * 12) + 5,
+    );
+    if (suggestion) {
+      onSwapMatchPlayers(match.id, suggestion.teamA, suggestion.teamB);
+    }
+  };
+
+  const togglePlayerActive = (playerId: string) => {
+    onUpdateSession((prev) => ({
+      ...prev,
+      updatedAt: Date.now(),
+      players: prev.players.map((p) =>
+        p.id === playerId ? { ...p, isActive: !p.isActive } : p,
+      ),
+    }));
+  };
+
+  const openManualModal = (courtNumber: number) => {
+    setManualCourt(courtNumber);
+    setManualTeamA([]);
+    setManualTeamB([]);
+  };
+
+  const assignManualPlayer = (playerId: string) => {
+    const perTeam = session.matchFormat === 'singles' ? 1 : 2;
+    if (manualTeamA.includes(playerId)) {
+      setManualTeamA((prev) => prev.filter((id) => id !== playerId));
+      return;
+    }
+    if (manualTeamB.includes(playerId)) {
+      setManualTeamB((prev) => prev.filter((id) => id !== playerId));
+      return;
+    }
+    if (manualTeamA.length < perTeam) {
+      setManualTeamA((prev) => [...prev, playerId]);
+    } else if (manualTeamB.length < perTeam) {
+      setManualTeamB((prev) => [...prev, playerId]);
+    }
+  };
+
+  const confirmManualMatch = () => {
+    if (manualCourt === null) return;
+    const perTeam = session.matchFormat === 'singles' ? 1 : 2;
+    if (manualTeamA.length !== perTeam || manualTeamB.length !== perTeam) return;
+    onStartMatches([
+      {
+        courtNumber: manualCourt,
+        teamA: manualTeamA,
+        teamB: manualTeamB,
+      },
+    ]);
+    setManualCourt(null);
+  };
+
+  const activeModeInfo = MODE_OPTIONS.find(
+    (m) => m.value === session.matchmakingMode,
+  );
+
+  const maxPlayingCourt = playingMatches.reduce(
+    (max, m) => Math.max(max, m.courtNumber),
+    0,
+  );
+
+  const handleSetCourtCount = (rawValue: number) => {
+    const next = Math.max(1, Math.min(20, Math.round(rawValue || 1)));
+    if (next < maxPlayingCourt) {
+      onNotify(`Sân ${maxPlayingCourt} đang thi đấu, hãy kết thúc trận trước khi giảm số sân`);
+      return;
+    }
+    onUpdateSession((prev) => ({
+      ...prev,
+      courtCount: next,
+      updatedAt: Date.now(),
+    }));
+  };
+
+  // Tìm trận đang chỉnh sửa hoán đổi
+  const swappingMatch = swapTarget
+    ? session.matches.find((m) => m.id === swapTarget.matchId)
+    : undefined;
+
+  return (
+    <div className="list-stack" style={{ gap: 14 }}>
+      {/* Thiết lập trước trận: Số sân, thể thức & chế độ ghép */}
+      <div className="card">
+        <div className="card-header">
+          <h2 className="card-title">
+            <SlidersHorizontal size={16} color="var(--primary)" />
+            Thiết lập ghép trận
+          </h2>
+          <div className="segmented" style={{ width: 'auto' }}>
+            <button
+              type="button"
+              className={`segmented-btn ${session.matchFormat === 'doubles' ? 'active' : ''}`}
+              onClick={() =>
+                onUpdateSession((prev) => ({
+                  ...prev,
+                  matchFormat: 'doubles',
+                  updatedAt: Date.now(),
+                }))
+              }
+            >
+              Đôi 2v2
+            </button>
+            <button
+              type="button"
+              className={`segmented-btn ${session.matchFormat === 'singles' ? 'active' : ''}`}
+              onClick={() =>
+                onUpdateSession((prev) => ({
+                  ...prev,
+                  matchFormat: 'singles',
+                  updatedAt: Date.now(),
+                }))
+              }
+            >
+              Đơn 1v1
+            </button>
+          </div>
+        </div>
+
+        {/* Nhập số sân linh động trước khi ghép trận */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            padding: '8px 10px',
+            marginBottom: 10,
+            borderRadius: 10,
+            background: 'var(--surface-alt)',
+            border: '1px solid var(--border)',
+          }}
+        >
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 700 }}>Số sân sử dụng</div>
+            <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+              Tự động lưu cho buổi & lần mở sau
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={session.courtCount <= Math.max(1, maxPlayingCourt)}
+              onClick={() => handleSetCourtCount(session.courtCount - 1)}
+              aria-label="Giảm số sân"
+            >
+              −
+            </button>
+            <input
+              className="input tabular-nums"
+              type="number"
+              min={Math.max(1, maxPlayingCourt)}
+              max={20}
+              value={session.courtCount}
+              onChange={(e) => handleSetCourtCount(Number(e.target.value))}
+              aria-label="Số sân"
+              style={{
+                width: 56,
+                padding: '6px 8px',
+                textAlign: 'center',
+                fontWeight: 700,
+              }}
+            />
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={session.courtCount >= 20}
+              onClick={() => handleSetCourtCount(session.courtCount + 1)}
+              aria-label="Tăng số sân"
+            >
+              +
+            </button>
+          </div>
+        </div>
+
+        <div className="field-label">Kiểu ghép đôi</div>
+        <div className="chip-row">
+          {MODE_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              className={`chip ${session.matchmakingMode === opt.value ? 'active' : ''}`}
+              onClick={() =>
+                onUpdateSession((prev) => ({
+                  ...prev,
+                  matchmakingMode: opt.value,
+                  updatedAt: Date.now(),
+                }))
+              }
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+        {activeModeInfo && (
+          <div
+            style={{
+              fontSize: 12,
+              color: 'var(--text-muted)',
+              marginTop: 7,
+            }}
+          >
+            {activeModeInfo.desc}
+          </div>
+        )}
+
+        {/* Nút ghép nhanh */}
+        <div style={{ marginTop: 12 }}>
+          {session.players.length < neededPerCourt ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-block"
+              onClick={onGoToPlayersTab}
+            >
+              <UserPlus size={17} />
+              Thêm người chơi để bắt đầu (cần tối thiểu {neededPerCourt} người)
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-primary btn-block"
+              disabled={
+                freeCourts.length === 0 ||
+                waitingPlayers.length < neededPerCourt
+              }
+              onClick={handleAutoAll}
+            >
+              <Sparkles size={17} />
+              {freeCourts.length === 0
+                ? 'Tất cả sân đều đang thi đấu'
+                : waitingPlayers.length < neededPerCourt
+                  ? `Còn ${waitingPlayers.length} người chờ (cần ${neededPerCourt})`
+                  : freeCourts.length > 1
+                    ? `Ghép tự động ${Math.min(
+                        freeCourts.length,
+                        Math.floor(waitingPlayers.length / neededPerCourt),
+                      )} sân trống`
+                    : `Ghép trận Sân ${freeCourts[0]}`}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Danh sách các sân */}
+      {Array.from({ length: session.courtCount }, (_, idx) => idx + 1).map(
+        (courtNum) => {
+          const match = playingMatches.find((m) => m.courtNumber === courtNum);
+
+          if (!match) {
+            return (
+              <div key={courtNum} className="court-card empty">
+                <div className="court-top">
+                  <span className="court-label" style={{ color: 'var(--primary-dark)' }}>
+                    Sân {courtNum} · Đang trống
+                  </span>
+                  <span className="badge badge-gray">
+                    {waitingPlayers.length} đang chờ
+                  </span>
+                </div>
+                <div className="grid-2">
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={waitingPlayers.length < neededPerCourt}
+                    onClick={() => handleAutoSingleCourt(courtNum)}
+                  >
+                    <Play size={15} />
+                    Ghép tự động
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={waitingPlayers.length < neededPerCourt}
+                    onClick={() => openManualModal(courtNum)}
+                  >
+                    <Users size={15} />
+                    Chọn tay
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          const skillA = match.teamA.reduce(
+            (s, id) => s + (playerMap.get(id)?.skill ?? 5),
+            0,
+          );
+          const skillB = match.teamB.reduce(
+            (s, id) => s + (playerMap.get(id)?.skill ?? 5),
+            0,
+          );
+
+          return (
+            <div key={courtNum} className="court-card">
+              <div className="court-top">
+                <span className="court-label">
+                  <span
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: '50%',
+                      background: '#bef264',
+                      display: 'inline-block',
+                    }}
+                  />
+                  Sân {courtNum} · Trận #{match.sequence}
+                </span>
+                <span
+                  style={{
+                    fontSize: 11.5,
+                    background: 'rgba(255,255,255,0.16)',
+                    padding: '2px 8px',
+                    borderRadius: 999,
+                    fontWeight: 600,
+                  }}
+                >
+                  Chạm tên để đổi người
+                </span>
+              </div>
+
+              <div className="court-arena">
+                {/* Team A */}
+                <div className="team-box">
+                  <div className="team-header">
+                    <span>Đội A</span>
+                    <span>Trình {skillA}</span>
+                  </div>
+                  {match.teamA.map((id) => {
+                    const p = playerMap.get(id);
+                    const st = stats[id];
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        className="court-player-pill"
+                        onClick={() =>
+                          setSwapTarget({ matchId: match.id, playerId: id })
+                        }
+                      >
+                        <span
+                          style={{
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {p?.name ?? '?'}
+                        </span>
+                        <span className="court-player-meta">
+                          {p?.skill ?? 5} · {st?.matchesPlayed ?? 0}T
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="vs-divider">
+                  <span>VS</span>
+                </div>
+
+                {/* Team B */}
+                <div className="team-box">
+                  <div className="team-header">
+                    <span>Đội B</span>
+                    <span>Trình {skillB}</span>
+                  </div>
+                  {match.teamB.map((id) => {
+                    const p = playerMap.get(id);
+                    const st = stats[id];
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        className="court-player-pill"
+                        onClick={() =>
+                          setSwapTarget({ matchId: match.id, playerId: id })
+                        }
+                      >
+                        <span
+                          style={{
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {p?.name ?? '?'}
+                        </span>
+                        <span className="court-player-meta">
+                          {p?.skill ?? 5} · {st?.matchesPlayed ?? 0}T
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Tỷ số */}
+              <div className="scoreboard-row">
+                <div className="score-control">
+                  <button
+                    type="button"
+                    className="score-btn"
+                    onClick={() =>
+                      onUpdateScore(match.id, 'A', Math.max(0, match.scoreA - 1))
+                    }
+                    aria-label="Giảm điểm đội A"
+                  >
+                    −
+                  </button>
+                  <span className="score-value">{match.scoreA}</span>
+                  <button
+                    type="button"
+                    className="score-btn plus"
+                    onClick={() => onUpdateScore(match.id, 'A', match.scoreA + 1)}
+                    aria-label="Tăng điểm đội A"
+                  >
+                    +
+                  </button>
+                </div>
+
+                <span style={{ fontSize: 12, fontWeight: 700, opacity: 0.85 }}>
+                  TỶ SỐ
+                </span>
+
+                <div className="score-control">
+                  <button
+                    type="button"
+                    className="score-btn"
+                    onClick={() =>
+                      onUpdateScore(match.id, 'B', Math.max(0, match.scoreB - 1))
+                    }
+                    aria-label="Giảm điểm đội B"
+                  >
+                    −
+                  </button>
+                  <span className="score-value">{match.scoreB}</span>
+                  <button
+                    type="button"
+                    className="score-btn plus"
+                    onClick={() => onUpdateScore(match.id, 'B', match.scoreB + 1)}
+                    aria-label="Tăng điểm đội B"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+
+              <div className="court-actions">
+                <button
+                  type="button"
+                  className="btn btn-accent btn-sm"
+                  style={{ flex: 2 }}
+                  onClick={() => onFinishMatch(match.id)}
+                >
+                  <CheckCircle2 size={15} />
+                  Kết thúc trận
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{
+                    flex: 1,
+                    background: 'rgba(255,255,255,0.16)',
+                    color: '#fff',
+                  }}
+                  onClick={() => handleRerollCourt(match)}
+                  title="Gợi ý ghép lại cặp khác"
+                >
+                  <Shuffle size={15} />
+                  Xáo lại
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{
+                    background: 'rgba(220, 38, 38, 0.25)',
+                    color: '#fecaca',
+                  }}
+                  onClick={() => onCancelMatch(match.id)}
+                  title="Hủy trận này"
+                >
+                  <XCircle size={15} />
+                </button>
+              </div>
+            </div>
+          );
+        },
+      )}
+
+      {/* Hàng chờ công bằng */}
+      <div className="card">
+        <div className="card-header">
+          <h3 className="card-title">
+            <Users size={16} color="var(--primary)" />
+            Hàng chờ lượt tiếp theo ({waitingPlayers.length})
+          </h3>
+          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+            Ưu tiên ít trận & nghỉ lâu
+          </span>
+        </div>
+
+        {waitingPlayers.length === 0 ? (
+          <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
+            Không có người đang ngồi chờ.
+          </p>
+        ) : (
+          <div className="list-stack">
+            {waitingPlayers.map((p, index) => {
+              const st = stats[p.id];
+              const isNextUp = index < neededPerCourt;
+              return (
+                <div
+                  key={p.id}
+                  className="player-row"
+                  style={
+                    isNextUp
+                      ? {
+                          borderColor: '#a7f3d0',
+                          background: '#ecfdf5',
+                        }
+                      : undefined
+                  }
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+                    <span
+                      className={`badge ${isNextUp ? 'badge-green' : 'badge-gray'}`}
+                    >
+                      #{index + 1}
+                    </span>
+                    <div style={{ minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontWeight: 700,
+                          fontSize: 14,
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {p.name}
+                      </div>
+                      <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                        Đã đánh <strong>{st?.matchesPlayed ?? 0}</strong> trận ·
+                        Trình {p.skill}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => togglePlayerActive(p.id)}
+                    title="Đánh dấu tạm nghỉ"
+                  >
+                    <PauseCircle size={16} />
+                    Tạm nghỉ
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {restingPlayers.length > 0 && (
+          <div style={{ marginTop: 12 }}>
+            <div
+              style={{
+                fontSize: 12,
+                fontWeight: 700,
+                color: 'var(--text-muted)',
+                marginBottom: 6,
+              }}
+            >
+              Đang tạm nghỉ / Về sớm ({restingPlayers.length})
+            </div>
+            <div className="chip-row">
+              {restingPlayers.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className="chip"
+                  onClick={() => togglePlayerActive(p.id)}
+                >
+                  <PlayCircle size={14} color="var(--primary)" />
+                  {p.name} ({stats[p.id]?.matchesPlayed ?? 0}T)
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Lịch sử các trận đã đấu trong đợt này */}
+      {finishedMatches.length > 0 && (
+        <div className="card">
+          <div className="card-header">
+            <h3 className="card-title">
+              <History size={16} color="var(--primary)" />
+              Lịch sử trận đợt này ({finishedMatches.length})
+            </h3>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                if (playingMatches.length > 0) {
+                  onNotify('Hãy kết thúc các trận đang đánh trước khi chốt đợt');
+                  return;
+                }
+                setNextWaveTitle('');
+                setCarryOverNext(true);
+                setShowSaveWaveModal(true);
+              }}
+            >
+              <Archive size={14} />
+              Lưu đợt & Mở đợt mới
+            </button>
+          </div>
+
+          <div className="list-stack">
+            {finishedMatches.map((m) => {
+              const teamANames = m.teamA
+                .map((id) => playerMap.get(id)?.name ?? '?')
+                .join(' & ');
+              const teamBNames = m.teamB
+                .map((id) => playerMap.get(id)?.name ?? '?')
+                .join(' & ');
+              const aWon = m.scoreA > m.scoreB;
+              const bWon = m.scoreB > m.scoreA;
+              return (
+                <div key={m.id} className="player-row">
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div
+                      style={{
+                        fontSize: 11.5,
+                        color: 'var(--text-muted)',
+                        marginBottom: 2,
+                      }}
+                    >
+                      Trận #{m.sequence} · Sân {m.courtNumber}
+                      {m.finishedAt ? ` · ${formatTime(m.finishedAt)}` : ''}
+                    </div>
+                    <div style={{ fontSize: 13 }}>
+                      <span style={{ fontWeight: aWon ? 800 : 600 }}>
+                        {teamANames}
+                      </span>{' '}
+                      <strong
+                        className="tabular-nums"
+                        style={{
+                          padding: '1px 6px',
+                          borderRadius: 6,
+                          background: 'var(--primary-soft)',
+                          color: 'var(--primary-dark)',
+                          margin: '0 4px',
+                        }}
+                      >
+                        {m.scoreA} - {m.scoreB}
+                      </strong>{' '}
+                      <span style={{ fontWeight: bWon ? 800 : 600 }}>
+                        {teamBNames}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Modal lưu đợt chơi & mở đợt mới */}
+      {showSaveWaveModal && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setShowSaveWaveModal(false)}
+        >
+          <form
+            className="modal-sheet"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              onSaveWaveAndNew(nextWaveTitle, carryOverNext);
+              setShowSaveWaveModal(false);
+            }}
+          >
+            <div className="card-header">
+              <h3 className="card-title">
+                <Archive size={17} color="var(--primary)" />
+                Lưu lịch sử đợt chơi & Mở đợt mới
+              </h3>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setShowSaveWaveModal(false)}
+              >
+                Hủy
+              </button>
+            </div>
+            <p style={{ margin: '0 0 12px', fontSize: 13, color: 'var(--text-muted)' }}>
+              Đợt <strong>{session.title}</strong> ({finishedMatches.length} trận) sẽ được lưu vào tab <strong>Xếp hạng → Lịch sử đợt chơi</strong> để bạn xem lại bất cứ lúc nào.
+            </p>
+            <div style={{ marginBottom: 10 }}>
+              <label className="field-label">Tên đợt chơi mới</label>
+              <input
+                className="input"
+                type="text"
+                placeholder="Để trống để tự đặt tên theo ngày/đợt"
+                value={nextWaveTitle}
+                onChange={(e) => setNextWaveTitle(e.target.value)}
+              />
+            </div>
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                fontSize: 13,
+                marginBottom: 14,
+                cursor: 'pointer',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={carryOverNext}
+                onChange={(e) => setCarryOverNext(e.target.checked)}
+                style={{ accentColor: 'var(--primary)', width: 16, height: 16 }}
+              />
+              Giữ lại danh sách người chơi & cài đặt sân hiện tại
+            </label>
+            <button type="submit" className="btn btn-primary btn-block">
+              Lưu đợt cũ & Bắt đầu đợt mới
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Modal đổi người trên sân */}
+      {swapTarget && swappingMatch && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setSwapTarget(null)}
+        >
+          <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <h3 className="card-title">
+                <ArrowLeftRight size={17} color="var(--primary)" />
+                Đổi vị trí: {playerMap.get(swapTarget.playerId)?.name}
+              </h3>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setSwapTarget(null)}
+              >
+                Đóng
+              </button>
+            </div>
+
+            <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginBottom: 10 }}>
+              Chọn một người trong sân để đổi đội, hoặc chọn người từ hàng chờ để thay vào:
+            </div>
+
+            <div className="field-label">Đổi với người đang cùng sân</div>
+            <div className="chip-row" style={{ marginBottom: 12 }}>
+              {[...swappingMatch.teamA, ...swappingMatch.teamB]
+                .filter((id) => id !== swapTarget.playerId)
+                .map((otherId) => {
+                  const p = playerMap.get(otherId);
+                  return (
+                    <button
+                      key={otherId}
+                      type="button"
+                      className="chip"
+                      onClick={() => {
+                        const swapInTeam = (arr: string[]) =>
+                          arr.map((id) => {
+                            if (id === swapTarget.playerId) return otherId;
+                            if (id === otherId) return swapTarget.playerId;
+                            return id;
+                          });
+                        onSwapMatchPlayers(
+                          swappingMatch.id,
+                          swapInTeam(swappingMatch.teamA),
+                          swapInTeam(swappingMatch.teamB),
+                        );
+                        setSwapTarget(null);
+                      }}
+                    >
+                      <ArrowLeftRight size={13} />
+                      {p?.name} (Trình {p?.skill})
+                    </button>
+                  );
+                })}
+            </div>
+
+            <div className="field-label">Thay bằng người đang chờ</div>
+            {waitingPlayers.length === 0 ? (
+              <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                Không còn ai trong hàng chờ.
+              </div>
+            ) : (
+              <div className="list-stack">
+                {waitingPlayers.map((wp) => (
+                  <button
+                    key={wp.id}
+                    type="button"
+                    className="player-row"
+                    style={{ cursor: 'pointer', textAlign: 'left', width: '100%' }}
+                    onClick={() => {
+                      const replace = (arr: string[]) =>
+                        arr.map((id) =>
+                          id === swapTarget.playerId ? wp.id : id,
+                        );
+                      onSwapMatchPlayers(
+                        swappingMatch.id,
+                        replace(swappingMatch.teamA),
+                        replace(swappingMatch.teamB),
+                      );
+                      setSwapTarget(null);
+                    }}
+                  >
+                    <span style={{ fontWeight: 700 }}>{wp.name}</span>
+                    <span className="badge badge-green">
+                      Trình {wp.skill} · {stats[wp.id]?.matchesPlayed ?? 0} trận
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal chọn tay cho sân */}
+      {manualCourt !== null && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setManualCourt(null)}
+        >
+          <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <h3 className="card-title">Chọn tay cho Sân {manualCourt}</h3>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setManualCourt(null)}
+              >
+                Hủy
+              </button>
+            </div>
+
+            <div className="grid-2" style={{ marginBottom: 12 }}>
+              <div className="stat-tile" style={{ textAlign: 'left' }}>
+                <div className="field-label">Đội A ({manualTeamA.length}/{neededPerCourt / 2})</div>
+                {manualTeamA.map((id) => (
+                  <div key={id} style={{ fontWeight: 700, fontSize: 13 }}>
+                    • {playerMap.get(id)?.name}
+                  </div>
+                ))}
+              </div>
+              <div className="stat-tile" style={{ textAlign: 'left' }}>
+                <div className="field-label">Đội B ({manualTeamB.length}/{neededPerCourt / 2})</div>
+                {manualTeamB.map((id) => (
+                  <div key={id} style={{ fontWeight: 700, fontSize: 13 }}>
+                    • {playerMap.get(id)?.name}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="field-label">Chạm để thêm / bỏ người chơi</div>
+            <div className="list-stack" style={{ marginBottom: 14 }}>
+              {waitingPlayers.map((wp) => {
+                const inA = manualTeamA.includes(wp.id);
+                const inB = manualTeamB.includes(wp.id);
+                return (
+                  <button
+                    key={wp.id}
+                    type="button"
+                    className="player-row"
+                    style={{
+                      cursor: 'pointer',
+                      width: '100%',
+                      borderColor: inA || inB ? 'var(--primary)' : undefined,
+                      background: inA || inB ? 'var(--primary-soft)' : undefined,
+                    }}
+                    onClick={() => assignManualPlayer(wp.id)}
+                  >
+                    <span style={{ fontWeight: 700 }}>{wp.name}</span>
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                        Trình {wp.skill} · {stats[wp.id]?.matchesPlayed ?? 0}T
+                      </span>
+                      {inA && <span className="badge badge-green">Đội A</span>}
+                      {inB && <span className="badge badge-lime">Đội B</span>}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-primary btn-block"
+              disabled={
+                manualTeamA.length !== neededPerCourt / 2 ||
+                manualTeamB.length !== neededPerCourt / 2
+              }
+              onClick={confirmManualMatch}
+            >
+              Bắt đầu trận đấu
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

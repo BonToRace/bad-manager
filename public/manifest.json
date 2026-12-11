@@ -1,0 +1,18 @@
+{
+  "name": "Cầu Lông Pro — Quản Lý Sân & Chia Tiền",
+  "short_name": "Cầu Lông Pro",
+  "description": "Ghép đôi công bằng không ai đánh nhiều đánh ít, chia tiền sân cầu linh hoạt và theo dõi tỷ số.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1310",
+  "theme_color": "#065f46",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
