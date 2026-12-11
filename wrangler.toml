@@ -2,9 +2,7 @@ name = "bad-manager"
 compatibility_date = "2025-01-01"
 pages_build_output_dir = "dist"
 
-# Sau khi tạo D1 database trên Cloudflare Dashboard hoặc bằng `npx wrangler d1 create bad-manager-db`,
-# hãy điền `database_id` vào dưới đây hoặc gắn Binding tên `DB` trong Pages Settings > Functions > D1 database bindings.
 [[d1_databases]]
 binding = "DB"
 database_name = "bad-manager-db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "5721b571-cb8a-45e7-b5b7-ce021f58d33e"
