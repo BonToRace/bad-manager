@@ -845,9 +845,10 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
                     color: '#fecaca',
                   }}
                   onClick={() => onCancelMatch(match.id)}
-                  title="Hủy trận này"
+                  title="Hủy trận và không lưu kết quả"
                 >
                   <XCircle size={15} />
+                  Hủy · Không lưu
                 </button>
               </div>
             </div>
@@ -1027,6 +1028,16 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
                       </span>
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    className="btn btn-danger-soft btn-sm"
+                    onClick={() => onCancelMatch(m.id)}
+                    title="Xóa trận khỏi lịch sử, thống kê và chia tiền"
+                    aria-label={`Xóa Trận ${m.sequence}, không lưu kết quả`}
+                  >
+                    <Trash2 size={15} />
+                    Xóa trận
+                  </button>
                 </div>
               );
             })}

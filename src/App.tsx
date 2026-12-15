@@ -325,12 +325,19 @@ export function App() {
   };
 
   const handleCancelMatch = (matchId: string) => {
+    const wasFinished = activeSession.matches.some(
+      (match) => match.id === matchId && match.status === 'finished',
+    );
     updateActiveSession((prev) => ({
       ...prev,
       updatedAt: Date.now(),
-      matches: prev.matches.filter((m) => m.id !== matchId),
+      matches: prev.matches.filter((match) => match.id !== matchId),
     }));
-    setToast('Đã hủy trận đấu');
+    setToast(
+      wasFinished
+        ? 'Đã xóa trận khỏi lịch sử, thống kê và chia tiền'
+        : 'Đã hủy trận, kết quả sẽ không được lưu',
+    );
   };
 
   const handleUpdateScore = (matchId: string, side: 'A' | 'B', value: number) => {
