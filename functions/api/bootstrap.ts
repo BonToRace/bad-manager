@@ -3,7 +3,8 @@ import { PagesFunction } from '../_lib/types';
 import {
   checkRequestAuth,
   ensureSchema,
-  getClubSettings,
+  getAccountById,
+  getAccountByUsername,
   jsonResponse,
   rowToSession,
   SessionRow,
@@ -16,24 +17,48 @@ export const onRequestGet: PagesFunction = async ({ request, env }) => {
 
   await ensureSchema(env.DB);
 
-  const settings = await getClubSettings(env.DB);
   const auth = await checkRequestAuth(request, env.DB);
-  const rows = await env.DB.prepare(
-    'SELECT * FROM sessions ORDER BY created_at DESC',
-  ).all<SessionRow>();
+  const admin = await env.DB.prepare(
+    "SELECT id, username FROM accounts WHERE role = 'admin' AND is_active = 1 LIMIT 1",
+  ).first<{ id: string; username: string }>();
 
-  const sessions = rows.results.map(rowToSession);
-  const activeId = settings?.active_session_id ?? sessions[0]?.id ?? null;
-  const activeSession =
-    sessions.find((s) => s.id === activeId) ?? sessions[0] ?? null;
+  const account = auth.authenticated && auth.accountId
+    ? await getAccountById(env.DB, auth.accountId)
+    : await getAccountByUsername(
+        env.DB,
+        new URL(request.url).searchParams.get('host') ?? admin?.username ?? '',
+      );
 
-  // Khi chưa đăng nhập Acc quản lý -> chỉ trả về thông tin công khai:
-  // Lịch thi đấu / Chia cặp & Bảng chia tiền của buổi hiện tại
-  if (auth.accountConfigured && !auth.authenticated) {
+  if (!account || !account.is_active) {
     return jsonResponse({
-      accountConfigured: true,
+      accountConfigured: auth.accountConfigured,
+      authenticated: auth.authenticated,
+      adminUsername: null,
+      role: auth.role,
+      hostUsername: null,
+      activeSessionId: null,
+      publicView: null,
+      sessions: [],
+    });
+  }
+
+  const rows = await env.DB.prepare(
+    'SELECT * FROM sessions WHERE tenant_id = ? ORDER BY created_at DESC',
+  )
+    .bind(account.id)
+    .all<SessionRow>();
+  const sessions = rows.results.map(rowToSession);
+  const activeId = account.active_session_id ?? sessions[0]?.id ?? null;
+  const activeSession =
+    sessions.find((session) => session.id === activeId) ?? sessions[0] ?? null;
+
+  if (!auth.authenticated) {
+    return jsonResponse({
+      accountConfigured: auth.accountConfigured,
       authenticated: false,
       adminUsername: null,
+      role: null,
+      hostUsername: account.username,
       activeSessionId: activeId,
       publicView: activeSession ? buildPublicSessionView(activeSession) : null,
       sessions: [],
@@ -46,9 +71,9 @@ export const onRequestGet: PagesFunction = async ({ request, env }) => {
     matchmakingMode: 'fair_mix' as const,
   };
 
-  if (settings?.preferences_json) {
+  if (account.preferences_json) {
     try {
-      preferences = { ...preferences, ...JSON.parse(settings.preferences_json) };
+      preferences = { ...preferences, ...JSON.parse(account.preferences_json) };
     } catch {
       // ignore malformed json
     }
@@ -57,7 +82,9 @@ export const onRequestGet: PagesFunction = async ({ request, env }) => {
   return jsonResponse({
     accountConfigured: auth.accountConfigured,
     authenticated: auth.authenticated,
-    adminUsername: settings?.admin_username ?? null,
+    adminUsername: account.username,
+    role: account.role,
+    hostUsername: account.username,
     activeSessionId: activeId,
     preferences,
     sessions,

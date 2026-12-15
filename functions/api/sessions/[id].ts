@@ -1,7 +1,7 @@
 import { PagesFunction } from '../../_lib/types';
 import {
   ensureSchema,
-  getClubSettings,
+  getAccountById,
   jsonResponse,
   requireManagerAuth,
 } from '../../_lib/db';
@@ -25,18 +25,33 @@ export const onRequestDelete: PagesFunction<'id'> = async ({
     return jsonResponse({ error: 'Thiếu ID buổi đánh' }, 400);
   }
 
-  await env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(sessionId).run();
+  const ownedSession = await env.DB.prepare(
+    'SELECT id FROM sessions WHERE id = ? AND tenant_id = ?',
+  )
+    .bind(sessionId, auth.accountId)
+    .first<{ id: string }>();
+  if (!ownedSession) {
+    return jsonResponse({ error: 'Không tìm thấy buổi đánh' }, 404);
+  }
+
+  await env.DB.prepare(
+    'DELETE FROM sessions WHERE id = ? AND tenant_id = ?',
+  )
+    .bind(sessionId, auth.accountId)
+    .run();
 
   const remaining = await env.DB.prepare(
-    'SELECT id FROM sessions ORDER BY created_at DESC LIMIT 1',
-  ).first<{ id: string }>();
+    'SELECT id FROM sessions WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 1',
+  )
+    .bind(auth.accountId)
+    .first<{ id: string }>();
 
-  const settings = await getClubSettings(env.DB);
-  if (settings?.active_session_id === sessionId) {
+  const account = await getAccountById(env.DB, auth.accountId);
+  if (account?.active_session_id === sessionId) {
     await env.DB.prepare(
-      'UPDATE club_settings SET active_session_id = ?, updated_at = ? WHERE id = 1',
+      'UPDATE accounts SET active_session_id = ?, updated_at = ? WHERE id = ?',
     )
-      .bind(remaining?.id ?? null, Date.now())
+      .bind(remaining?.id ?? null, Date.now(), auth.accountId)
       .run();
   }
 

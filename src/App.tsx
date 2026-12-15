@@ -13,6 +13,8 @@ import {
   LogOut,
   Eye,
   RefreshCw,
+  Share2,
+  ShieldCheck,
 } from 'lucide-react';
 import { BadmintonSession, Match, PublicSessionView } from './types';
 import { computePlayerStats } from './utils/matchmaking';
@@ -41,6 +43,7 @@ import { PlayersTab } from './components/PlayersTab';
 import { BillingTab } from './components/BillingTab';
 import { LeaderboardHistoryTab } from './components/LeaderboardHistoryTab';
 import { PublicViewerPortal } from './components/PublicViewerPortal';
+import { HostManagementPanel } from './components/HostManagementPanel';
 
 type TabKey = 'courts' | 'players' | 'billing' | 'leaderboard';
 
@@ -58,11 +61,15 @@ export function App() {
   const [adminUsername, setAdminUsername] = useState<string | null>(() =>
     getSavedAuthUsername() || null,
   );
+  const [accountRole, setAccountRole] = useState<'admin' | 'host' | null>(null);
+  const [hostUsername, setHostUsername] = useState<string | null>(null);
   const [cloudPublicView, setCloudPublicView] = useState<PublicSessionView | null>(null);
   const [previewGuestMode, setPreviewGuestMode] = useState(false);
 
   // Account Modal
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showHostManagement, setShowHostManagement] = useState(false);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [authUsernameInput, setAuthUsernameInput] = useState('');
   const [authPasswordInput, setAuthPasswordInput] = useState('');
   const [currentPasswordInput, setCurrentPasswordInput] = useState('');
@@ -72,11 +79,14 @@ export function App() {
 
   const pendingSyncTimer = useRef<number | null>(null);
   const pendingSessionsMap = useRef<Map<string, BadmintonSession>>(new Map());
+  const lastBootstrapError = useRef<string | null>(null);
   const latestStateRef = useRef(appState);
   latestStateRef.current = appState;
 
   const isPublicLocked =
-    syncBackend === 'cloud' && accountConfigured && !isAuthenticated;
+    syncBackend === 'cloud' &&
+    !isAuthenticated &&
+    (accountConfigured || new URLSearchParams(window.location.search).has('host'));
 
   useEffect(() => {
     saveAppState(appState);
@@ -112,8 +122,14 @@ export function App() {
     activeSession.matchmakingMode,
   ]);
 
-  const syncFromCloud = useCallback(async (isInitial = false) => {
+  const syncFromCloud = useCallback(async () => {
     const boot = await fetchCloudBootstrap();
+    if (boot.error) {
+      if (lastBootstrapError.current !== boot.error) setToast(boot.error);
+      lastBootstrapError.current = boot.error;
+    } else {
+      lastBootstrapError.current = null;
+    }
     if (boot.backend === 'local') {
       setSyncBackend('local');
       setAccountConfigured(false);
@@ -123,8 +139,9 @@ export function App() {
 
     setSyncBackend('cloud');
     setAccountConfigured(boot.accountConfigured);
-    setIsAuthenticated(boot.authenticated);
     setCloudPublicView(boot.publicView);
+    setAccountRole(boot.role);
+    setHostUsername(boot.hostUsername);
     if (boot.adminUsername) {
       setAdminUsername(boot.adminUsername);
     }
@@ -133,7 +150,18 @@ export function App() {
       // Token hết hạn hoặc chưa đăng nhập
       saveAuthSession('', '');
       setAdminUsername(null);
+      setIsAuthenticated(false);
       return;
+    }
+
+    if (boot.authenticated) {
+      savePreferences(
+        boot.preferences ?? {
+          courtCount: 2,
+          matchFormat: 'doubles',
+          matchmakingMode: 'fair_mix',
+        },
+      );
     }
 
     if (boot.sessions.length > 0) {
@@ -146,37 +174,37 @@ export function App() {
         activeSessionId: nextActiveId,
         sessions: boot.sessions,
       });
-      if (boot.preferences) {
-        savePreferences(boot.preferences);
-      }
       setSyncStatus('synced');
-    } else if (isInitial && !boot.accountConfigured) {
-      // DB mới tinh chưa có dữ liệu -> đẩy dữ liệu local hiện có lên D1
-      const current = latestStateRef.current;
+      setIsAuthenticated(true);
+    } else if (boot.authenticated) {
+      const newSession = createNewSession('Buổi cầu lông mới');
+      setAppState({ activeSessionId: newSession.id, sessions: [newSession] });
       const res = await saveSessionsToCloud({
-        sessions: current.sessions,
-        activeSessionId: current.activeSessionId,
+        sessions: [newSession],
+        activeSessionId: newSession.id,
         preferences: {
-          courtCount: current.sessions[0]?.courtCount ?? 2,
-          matchFormat: current.sessions[0]?.matchFormat ?? 'doubles',
-          matchmakingMode: current.sessions[0]?.matchmakingMode ?? 'fair_mix',
+          courtCount: newSession.courtCount,
+          matchFormat: newSession.matchFormat,
+          matchmakingMode: newSession.matchmakingMode,
         },
       });
       setSyncStatus(res.ok ? 'synced' : 'error');
+      setIsAuthenticated(true);
     } else {
       setSyncStatus('synced');
+      setIsAuthenticated(false);
     }
   }, []);
 
   useEffect(() => {
-    void syncFromCloud(true);
+    void syncFromCloud();
   }, [syncFromCloud]);
 
   // Tự động làm mới mỗi 15 giây khi ở cổng xem công khai trên Cloud
   useEffect(() => {
     if (!isPublicLocked) return;
     const timer = window.setInterval(() => {
-      void syncFromCloud(false);
+      void syncFromCloud();
     }, 15_000);
     return () => window.clearInterval(timer);
   }, [isPublicLocked, syncFromCloud]);
@@ -440,7 +468,7 @@ export function App() {
       void deleteSessionFromCloud(id).then((res) => {
         if (!res.ok) {
           setToast(res.error ?? 'Lỗi xóa đợt trên D1');
-          void syncFromCloud(false);
+          void syncFromCloud();
         }
       });
     }
@@ -519,12 +547,12 @@ export function App() {
     }
     saveAuthSession(res.token, res.username);
     setAdminUsername(res.username);
-    setIsAuthenticated(true);
+    setAccountRole(res.role ?? null);
     setPreviewGuestMode(false);
     setAuthPasswordInput('');
     setShowAuthModal(false);
     setToast(`Xin chào @${res.username}!`);
-    void syncFromCloud(false);
+    void syncFromCloud();
   };
 
   const handleRegisterSubmit = async (e: React.FormEvent) => {
@@ -543,10 +571,11 @@ export function App() {
     saveAuthSession(res.token, res.username);
     setAccountConfigured(true);
     setAdminUsername(res.username);
-    setIsAuthenticated(true);
+    setAccountRole(res.role ?? null);
     setAuthPasswordInput('');
     setShowAuthModal(false);
     setToast(`Đã tạo Acc quản lý @${res.username}!`);
+    void syncFromCloud();
   };
 
   const handleChangePasswordSubmit = async (e: React.FormEvent) => {
@@ -573,7 +602,11 @@ export function App() {
     saveAuthSession('', '');
     setIsAuthenticated(false);
     setAdminUsername(null);
-    setCloudPublicView(buildPublicSessionView(activeSession));
+    setAccountRole(null);
+    if (hostUsername) {
+      window.history.replaceState(null, '', `/?host=${encodeURIComponent(hostUsername)}`);
+      setCloudPublicView(buildPublicSessionView(activeSession));
+    }
     setShowAuthModal(false);
     setToast('Đã đăng xuất Acc quản lý');
   };
@@ -610,9 +643,11 @@ export function App() {
           <div className="card-header">
             <h3 className="card-title">
               {isPublicLocked
-                ? 'Đăng nhập Acc Quản lý'
+                ? authMode === 'register'
+                  ? 'Tạo tài khoản Host'
+                  : 'Đăng nhập tài khoản'
                 : !accountConfigured
-                  ? 'Tạo Acc Quản lý CLB'
+                  ? 'Tài khoản Host'
                   : `Tài khoản @${adminUsername ?? 'admin'}`}
             </h3>
             <button
@@ -640,10 +675,10 @@ export function App() {
             </div>
           )}
 
-          {isPublicLocked ? (
+          {isPublicLocked && authMode === 'login' ? (
             <form onSubmit={handleLoginSubmit}>
               <p style={{ margin: '0 0 10px', fontSize: 13, color: 'var(--text-muted)' }}>
-                Đăng nhập bằng tài khoản quản lý để ghép đôi, chỉnh sửa người chơi, chia tiền và lưu đợt chơi.
+                Đăng nhập để quản lý buổi đánh. Người chơi chỉ cần mở link công khai, không cần tạo tài khoản.
               </p>
               <div style={{ marginBottom: 10 }}>
                 <label className="field-label">Tên đăng nhập</label>
@@ -670,30 +705,44 @@ export function App() {
                 type="submit"
                 className="btn btn-primary btn-block"
                 disabled={
-                  authBusy || !authUsernameInput.trim() || !authPasswordInput
+                  authBusy ||
+                  !authUsernameInput.trim() ||
+                  !authPasswordInput ||
+                  authPasswordInput.length > 128
                 }
               >
                 {authBusy ? 'Đang đăng nhập...' : 'Đăng nhập'}
               </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-block"
+                style={{ marginTop: 8 }}
+                onClick={() => {
+                  setAuthError(null);
+                  setAuthMode('register');
+                }}
+              >
+                Tạo tài khoản Host mới
+              </button>
             </form>
-          ) : !accountConfigured ? (
+          ) : (isPublicLocked && authMode === 'register') || !accountConfigured ? (
             <form onSubmit={handleRegisterSubmit}>
               <p style={{ margin: '0 0 10px', fontSize: 13, color: 'var(--text-muted)' }}>
-                Tạo tài khoản quản lý CLB trên Cloudflare D1. Sau khi tạo, chỉ ai có Acc mới vào chỉnh sửa được; người khác chỉ nhấn xem được Lịch thi đấu & Chia tiền.
+                Tạo tài khoản Host để quản lý các buổi đánh riêng. Người chơi không cần tài khoản; hãy chia sẻ link công khai sau khi đăng nhập.
               </p>
               <div style={{ marginBottom: 10 }}>
-                <label className="field-label">Tên đăng nhập (ít nhất 3 ký tự)</label>
+                <label className="field-label">Tên tài khoản (3-30 ký tự: a-z, 0-9, _ hoặc -)</label>
                 <input
                   className="input"
                   type="text"
                   autoFocus
-                  placeholder="VD: admin"
+                  placeholder="VD: host_caulong"
                   value={authUsernameInput}
                   onChange={(e) => setAuthUsernameInput(e.target.value)}
                 />
               </div>
               <div style={{ marginBottom: 12 }}>
-                <label className="field-label">Mật khẩu (ít nhất 4 ký tự)</label>
+                <label className="field-label">Mật khẩu (8-128 ký tự)</label>
                 <input
                   className="input"
                   type="password"
@@ -707,12 +756,26 @@ export function App() {
                 className="btn btn-primary btn-block"
                 disabled={
                   authBusy ||
-                  authUsernameInput.trim().length < 3 ||
-                  authPasswordInput.length < 4
+                  !/^[a-z0-9_-]{3,30}$/i.test(authUsernameInput.trim()) ||
+                  authPasswordInput.length < 8 ||
+                  authPasswordInput.length > 128
                 }
               >
-                {authBusy ? 'Đang tạo...' : 'Tạo Acc Quản lý ngay'}
+                {authBusy ? 'Đang tạo...' : 'Tạo tài khoản Host'}
               </button>
+              {isPublicLocked && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-block"
+                  style={{ marginTop: 8 }}
+                  onClick={() => {
+                    setAuthError(null);
+                    setAuthMode('login');
+                  }}
+                >
+                  Đã có tài khoản? Đăng nhập
+                </button>
+              )}
             </form>
           ) : (
             <div>
@@ -733,7 +796,7 @@ export function App() {
                   <input
                     className="input"
                     type="password"
-                    placeholder="Mật khẩu mới (tối thiểu 4 ký tự)"
+                    placeholder="Mật khẩu mới (8-128 ký tự)"
                     value={newPasswordInput}
                     onChange={(e) => setNewPasswordInput(e.target.value)}
                   />
@@ -742,7 +805,10 @@ export function App() {
                   type="submit"
                   className="btn btn-primary btn-block"
                   disabled={
-                    authBusy || !currentPasswordInput || newPasswordInput.length < 4
+                    authBusy ||
+                    !currentPasswordInput ||
+                    newPasswordInput.length < 8 ||
+                    newPasswordInput.length > 128
                   }
                 >
                   {authBusy ? 'Đang cập nhật...' : 'Đổi mật khẩu'}
@@ -776,6 +842,14 @@ export function App() {
       </div>
     ) : null;
 
+  if (syncBackend === 'checking') {
+    return (
+      <div className="app-shell" style={{ padding: 24, textAlign: 'center' }}>
+        Đang tải dữ liệu...
+      </div>
+    );
+  }
+
   // Khi chưa đăng nhập Acc (trên Cloud D1) hoặc đang xem thử giao diện Khách:
   // Chỉ hiển thị 2 mục nhấn vào xem: Lịch thi đấu / Chia cặp & Chia tiền
   if (isPublicLocked || previewGuestMode) {
@@ -789,11 +863,12 @@ export function App() {
         <PublicViewerPortal
           view={viewToShow}
           onRefresh={() => {
-            void syncFromCloud(false);
+            void syncFromCloud();
             setToast('Đã cập nhật dữ liệu mới nhất');
           }}
           onOpenLogin={() => {
             setAuthError(null);
+            setAuthMode('login');
             setShowAuthModal(true);
           }}
           onNotify={(msg) => setToast(msg)}
@@ -837,7 +912,7 @@ export function App() {
                   type="button"
                   className="header-pill"
                   onClick={() => {
-                    void syncFromCloud(false);
+                    void syncFromCloud();
                     setToast('Đã làm mới từ Cloudflare D1');
                   }}
                   title="Làm mới từ D1"
@@ -860,6 +935,7 @@ export function App() {
                   className="header-pill"
                   onClick={() => {
                     setAuthError(null);
+                    setAuthMode('login');
                     setShowAuthModal(true);
                   }}
                 >
@@ -875,6 +951,34 @@ export function App() {
                     </>
                   )}
                 </button>
+                {hostUsername && accountRole && (
+                  <button
+                    type="button"
+                    className="header-pill"
+                    title="Sao chép link công khai cho người chơi"
+                    onClick={() => {
+                      const link = `${window.location.origin}/?host=${encodeURIComponent(hostUsername)}`;
+                      void navigator.clipboard.writeText(link).then(
+                        () => setToast('Đã sao chép link công khai cho người chơi'),
+                        () => setToast('Không thể sao chép link tự động'),
+                      );
+                    }}
+                  >
+                    <Share2 size={12} />
+                    <span>Chia sẻ</span>
+                  </button>
+                )}
+                {accountRole === 'admin' && (
+                  <button
+                    type="button"
+                    className="header-pill"
+                    onClick={() => setShowHostManagement(true)}
+                    title="Quản lý tài khoản host"
+                  >
+                    <ShieldCheck size={12} />
+                    <span>Hosts</span>
+                  </button>
+                )}
               </>
             ) : (
               <>
@@ -1132,6 +1236,9 @@ export function App() {
       )}
 
       {renderAuthModal()}
+      {showHostManagement && (
+        <HostManagementPanel onClose={() => setShowHostManagement(false)} />
+      )}
     </div>
   );
 }

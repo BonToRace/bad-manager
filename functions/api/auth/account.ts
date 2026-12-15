@@ -4,7 +4,7 @@ import {
   createSessionToken,
   ensureSchema,
   generateSessionSecret,
-  getClubSettings,
+  getAccountByUsername,
   hashSecret,
   jsonResponse,
   verifySecret,
@@ -18,138 +18,146 @@ interface AccountPayload {
   newPassword?: string;
 }
 
+const MIN_PASSWORD_LENGTH = 8;
+
+function accountResponse(
+  username: string,
+  token: string,
+  role: 'admin' | 'host',
+) {
+  return jsonResponse({ ok: true, username, token, role });
+}
+
 export const onRequestPost: PagesFunction = async ({ request, env }) => {
   if (!env.DB) {
     return jsonResponse({ error: 'D1 binding DB is not configured' }, 503);
   }
 
   await ensureSchema(env.DB);
-  const body = (await request.json()) as AccountPayload;
-  const settings = await getClubSettings(env.DB);
+  let body: AccountPayload;
+  try {
+    body = (await request.json()) as AccountPayload;
+  } catch {
+    return jsonResponse({ error: 'Dữ liệu tài khoản không hợp lệ' }, 400);
+  }
 
   if (body.action === 'register') {
-    if (settings?.admin_username && settings?.admin_password_hash) {
+    const admin = await env.DB.prepare(
+      "SELECT id FROM accounts WHERE role = 'admin' AND is_active = 1 LIMIT 1",
+    ).first<{ id: string }>();
+    if (!admin) {
       return jsonResponse(
-        { error: 'CLB đã có tài khoản quản lý, vui lòng đăng nhập' },
-        409,
+        { error: 'Chưa thiết lập tài khoản admin. Không thể mở đăng ký host.' },
+        503,
       );
     }
 
     const username = (body.username ?? '').trim().toLowerCase();
     const password = body.password ?? '';
-    if (username.length < 3) {
+    if (!/^[a-z0-9_-]{3,30}$/.test(username)) {
       return jsonResponse(
-        { error: 'Tên đăng nhập phải có ít nhất 3 ký tự' },
+        { error: 'Tên tài khoản cần từ 3-30 ký tự: chữ thường, số, _ hoặc -' },
         400,
       );
     }
-    if (password.length < 4) {
+    if (password.length < MIN_PASSWORD_LENGTH || password.length > 128) {
       return jsonResponse(
-        { error: 'Mật khẩu phải có ít nhất 4 ký tự' },
+        { error: `Mật khẩu cần từ ${MIN_PASSWORD_LENGTH}-128 ký tự` },
         400,
       );
     }
 
-    const passwordHash = await hashSecret(password);
+    const existing = await getAccountByUsername(env.DB, username);
+    if (existing) {
+      return jsonResponse({ error: 'Tên tài khoản đã được sử dụng' }, 409);
+    }
+
+    const now = Date.now();
     const secret = generateSessionSecret();
-    await env.DB.prepare(
-      `INSERT INTO club_settings (
-        id, admin_username, admin_password_hash, session_secret,
-        active_session_id, preferences_json, updated_at
-      ) VALUES (1, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        admin_username = excluded.admin_username,
-        admin_password_hash = excluded.admin_password_hash,
-        session_secret = excluded.session_secret,
-        updated_at = excluded.updated_at`,
-    )
-      .bind(
-        username,
-        passwordHash,
-        secret,
-        settings?.active_session_id ?? null,
-        settings?.preferences_json ?? null,
-        Date.now(),
+    const accountId = crypto.randomUUID();
+    try {
+      await env.DB.prepare(
+        `INSERT INTO accounts (
+          id, username, password_hash, session_secret, role, plan, is_active,
+          active_session_id, preferences_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'host', 'free', 1, NULL, NULL, ?, ?)`,
       )
-      .run();
+        .bind(accountId, username, await hashSecret(password), secret, now, now)
+        .run();
+    } catch (error) {
+      const racedRegistration = await getAccountByUsername(env.DB, username);
+      if (racedRegistration) {
+        return jsonResponse({ error: 'Tên tài khoản đã được sử dụng' }, 409);
+      }
+      throw error;
+    }
 
-    const token = await createSessionToken(username, secret);
-    return jsonResponse({ ok: true, username, token });
+    return accountResponse(
+      username,
+      await createSessionToken(username, secret),
+      'host',
+    );
   }
 
   if (body.action === 'login') {
-    if (!settings?.admin_username || !settings?.admin_password_hash) {
-      return jsonResponse(
-        { error: 'Chưa có tài khoản quản lý nào được tạo' },
-        404,
-      );
-    }
-
     const username = (body.username ?? '').trim().toLowerCase();
+    const account = await getAccountByUsername(env.DB, username);
     const password = body.password ?? '';
-    const validUser = username === settings.admin_username.toLowerCase();
-    const validPass = await verifySecret(password, settings.admin_password_hash);
+    const validPass = account && password.length <= 128
+      ? await verifySecret(password, account.password_hash)
+      : false;
 
-    if (!validUser || !validPass) {
+    if (!account || !account.is_active || !validPass) {
       return jsonResponse(
         { error: 'Tên đăng nhập hoặc mật khẩu không đúng' },
         401,
       );
     }
 
-    const secret = settings.session_secret || generateSessionSecret();
-    if (!settings.session_secret) {
-      await env.DB.prepare(
-        'UPDATE club_settings SET session_secret = ?, updated_at = ? WHERE id = 1',
-      )
-        .bind(secret, Date.now())
-        .run();
-    }
-
-    const token = await createSessionToken(settings.admin_username, secret);
-    return jsonResponse({
-      ok: true,
-      username: settings.admin_username,
-      token,
-    });
+    return accountResponse(
+      account.username,
+      await createSessionToken(account.username, account.session_secret),
+      account.role,
+    );
   }
 
   if (body.action === 'change_password') {
     const auth = await checkRequestAuth(request, env.DB);
-    if (!auth.authenticated || !settings?.admin_password_hash || !settings.admin_username) {
-      return jsonResponse({ error: 'Bạn chưa đăng nhập tài khoản quản lý' }, 401);
+    if (!auth.authenticated || !auth.accountId || !auth.username) {
+      return jsonResponse({ error: 'Bạn chưa đăng nhập tài khoản' }, 401);
     }
 
-    const validCurrent = await verifySecret(
-      body.currentPassword ?? '',
-      settings.admin_password_hash,
-    );
-    if (!validCurrent) {
+    const account = await getAccountByUsername(env.DB, auth.username);
+    if (!account || !(await verifySecret(body.currentPassword ?? '', account.password_hash))) {
       return jsonResponse({ error: 'Mật khẩu hiện tại không đúng' }, 401);
     }
 
-    const nextPass = body.newPassword ?? '';
-    if (nextPass.length < 4) {
+    const nextPassword = body.newPassword ?? '';
+    if (
+      typeof nextPassword !== 'string' ||
+      nextPassword.length < MIN_PASSWORD_LENGTH ||
+      nextPassword.length > 128
+    ) {
       return jsonResponse(
-        { error: 'Mật khẩu mới phải có ít nhất 4 ký tự' },
+        { error: `Mật khẩu mới cần từ ${MIN_PASSWORD_LENGTH}-128 ký tự` },
         400,
       );
     }
 
-    const nextHash = await hashSecret(nextPass);
     const nextSecret = generateSessionSecret();
     await env.DB.prepare(
-      'UPDATE club_settings SET admin_password_hash = ?, session_secret = ?, updated_at = ? WHERE id = 1',
+      `UPDATE accounts
+       SET password_hash = ?, session_secret = ?, updated_at = ?
+       WHERE id = ?`,
     )
-      .bind(nextHash, nextSecret, Date.now())
+      .bind(await hashSecret(nextPassword), nextSecret, Date.now(), account.id)
       .run();
 
-    const token = await createSessionToken(settings.admin_username, nextSecret);
-    return jsonResponse({
-      ok: true,
-      username: settings.admin_username,
-      token,
-    });
+    return accountResponse(
+      account.username,
+      await createSessionToken(account.username, nextSecret),
+      account.role,
+    );
   }
 
   return jsonResponse({ error: 'Hành động không hợp lệ' }, 400);

@@ -1,7 +1,7 @@
 import { PagesFunction } from '../_lib/types';
 import {
   ensureSchema,
-  getClubSettings,
+  getAccountById,
   jsonResponse,
   requireManagerAuth,
 } from '../_lib/db';
@@ -43,20 +43,41 @@ export const onRequestPut: PagesFunction = async ({ request, env }) => {
     return jsonResponse({ error: 'Dữ liệu sessions không hợp lệ' }, 400);
   }
 
+  const sessionIds = new Set<string>();
+  for (const session of body.sessions) {
+    if (!session || typeof session.id !== 'string' || !session.id.trim()) {
+      return jsonResponse({ error: 'Buổi đánh thiếu ID hợp lệ' }, 400);
+    }
+    if (sessionIds.has(session.id)) {
+      return jsonResponse({ error: 'Danh sách có ID buổi đánh bị trùng' }, 400);
+    }
+    sessionIds.add(session.id);
+    const existing = await env.DB.prepare(
+      'SELECT tenant_id FROM sessions WHERE id = ?',
+    )
+      .bind(session.id)
+      .first<{ tenant_id: string }>();
+    if (existing && existing.tenant_id !== auth.accountId) {
+      return jsonResponse({ error: 'ID buổi đánh đã thuộc tài khoản khác' }, 409);
+    }
+  }
+
   const statements = [];
 
   if (body.replaceAll) {
-    statements.push(env.DB.prepare('DELETE FROM sessions'));
+    statements.push(
+      env.DB.prepare('DELETE FROM sessions WHERE tenant_id = ?').bind(auth.accountId),
+    );
   }
 
   for (const s of body.sessions) {
     statements.push(
       env.DB.prepare(
         `INSERT INTO sessions (
-          id, title, date, court_count, match_format, matchmaking_mode,
+          id, tenant_id, title, date, court_count, match_format, matchmaking_mode,
           players_json, matches_json, planned_matches_json, billing_json,
           created_at, updated_at, ended_at, is_archived
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           title = excluded.title,
           date = excluded.date,
@@ -69,9 +90,11 @@ export const onRequestPut: PagesFunction = async ({ request, env }) => {
           billing_json = excluded.billing_json,
           updated_at = excluded.updated_at,
           ended_at = excluded.ended_at,
-          is_archived = excluded.is_archived`,
+          is_archived = excluded.is_archived
+        WHERE sessions.tenant_id = excluded.tenant_id`,
       ).bind(
         s.id,
+        auth.accountId,
         s.title,
         s.date,
         s.courtCount,
@@ -89,35 +112,37 @@ export const onRequestPut: PagesFunction = async ({ request, env }) => {
     );
   }
 
-  const existingSettings = await getClubSettings(env.DB);
+  const account = await getAccountById(env.DB, auth.accountId);
   const nextActiveId =
-    body.activeSessionId ??
-    existingSettings?.active_session_id ??
-    body.sessions[0]?.id ??
+    (body.replaceAll
+      ? body.activeSessionId ?? body.sessions[0]?.id
+      : body.activeSessionId ?? account?.active_session_id ?? body.sessions[0]?.id) ??
     null;
   const nextPrefs = body.preferences
     ? JSON.stringify(body.preferences)
-    : existingSettings?.preferences_json ?? null;
+    : account?.preferences_json ?? null;
+
+  const nextActiveOwned = !nextActiveId
+    ? true
+    : body.sessions.some((session) => session.id === nextActiveId) ||
+      (!body.replaceAll &&
+        Boolean(
+          await env.DB.prepare(
+            'SELECT id FROM sessions WHERE id = ? AND tenant_id = ?',
+          )
+            .bind(nextActiveId, auth.accountId)
+            .first<{ id: string }>(),
+        ));
+  if (!nextActiveOwned) {
+    return jsonResponse({ error: 'Buổi đang chọn không thuộc tài khoản này' }, 400);
+  }
 
   statements.push(
     env.DB.prepare(
-      `INSERT INTO club_settings (
-        id, pin_hash, admin_username, admin_password_hash, session_secret,
-        active_session_id, preferences_json, updated_at
-      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        active_session_id = excluded.active_session_id,
-        preferences_json = excluded.preferences_json,
-        updated_at = excluded.updated_at`,
-    ).bind(
-      existingSettings?.pin_hash ?? null,
-      existingSettings?.admin_username ?? null,
-      existingSettings?.admin_password_hash ?? null,
-      existingSettings?.session_secret ?? null,
-      nextActiveId,
-      nextPrefs,
-      Date.now(),
-    ),
+      `UPDATE accounts
+       SET active_session_id = ?, preferences_json = ?, updated_at = ?
+       WHERE id = ?`,
+    ).bind(nextActiveId, nextPrefs, Date.now(), auth.accountId),
   );
 
   await env.DB.batch(statements);

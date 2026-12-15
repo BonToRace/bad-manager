@@ -3,6 +3,7 @@ import { D1Database } from './types';
 
 export interface SessionRow {
   id: string;
+  tenant_id: string;
   title: string;
   date: string;
   court_count: number;
@@ -26,6 +27,20 @@ export interface ClubSettingsRow {
   session_secret: string | null;
   active_session_id: string | null;
   preferences_json: string | null;
+  updated_at: number;
+}
+
+export interface AccountRow {
+  id: string;
+  username: string;
+  password_hash: string;
+  session_secret: string;
+  role: 'admin' | 'host';
+  plan: 'free' | 'pro';
+  is_active: number;
+  active_session_id: string | null;
+  preferences_json: string | null;
+  created_at: number;
   updated_at: number;
 }
 
@@ -54,8 +69,24 @@ export async function ensureSchema(db: D1Database): Promise<void> {
       )
     `),
     db.prepare(`
+      CREATE TABLE IF NOT EXISTS accounts (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        session_secret TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('admin', 'host')),
+        plan TEXT NOT NULL DEFAULT 'free' CHECK (plan IN ('free', 'pro')),
+        is_active INTEGER NOT NULL DEFAULT 1,
+        active_session_id TEXT,
+        preferences_json TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    `),
+    db.prepare(`
       CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL DEFAULT '__legacy__',
         title TEXT NOT NULL,
         date TEXT NOT NULL,
         court_count INTEGER NOT NULL,
@@ -77,6 +108,13 @@ export async function ensureSchema(db: D1Database): Promise<void> {
     .prepare('PRAGMA table_info(sessions)')
     .all<{ name: string }>();
   const sessionCols = new Set(sessionInfo.results.map((c) => c.name));
+  if (!sessionCols.has('tenant_id')) {
+    await db
+      .prepare(
+        "ALTER TABLE sessions ADD COLUMN tenant_id TEXT NOT NULL DEFAULT '__legacy__'",
+      )
+      .run();
+  }
   if (!sessionCols.has('planned_matches_json')) {
     await db
       .prepare(
@@ -84,6 +122,11 @@ export async function ensureSchema(db: D1Database): Promise<void> {
       )
       .run();
   }
+  await db
+    .prepare(
+      'CREATE INDEX IF NOT EXISTS idx_sessions_tenant_created ON sessions(tenant_id, created_at DESC)',
+    )
+    .run();
 
   // Nâng cấp an toàn nếu bảng club_settings đã tồn tại từ schema cũ
   const info = await db
@@ -95,6 +138,37 @@ export async function ensureSchema(db: D1Database): Promise<void> {
   );
   for (const col of missingCols) {
     await db.prepare(`ALTER TABLE club_settings ADD COLUMN ${col} TEXT`).run();
+  }
+
+  const legacySettings = await getClubSettings(db);
+  if (legacySettings?.admin_username && legacySettings.admin_password_hash) {
+    const username = legacySettings.admin_username.toLowerCase();
+    const createdAt = legacySettings.updated_at || Date.now();
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO accounts (
+          id, username, password_hash, session_secret, role, plan, is_active,
+          active_session_id, preferences_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'admin', 'pro', 1, ?, ?, ?, ?)`,
+      )
+      .bind(
+        username,
+        username,
+        legacySettings.admin_password_hash,
+        legacySettings.session_secret || generateSessionSecret(),
+        legacySettings.active_session_id,
+        legacySettings.preferences_json,
+        createdAt,
+        createdAt,
+      )
+      .run();
+    await db
+      .prepare(
+        `UPDATE sessions SET tenant_id = ?
+         WHERE tenant_id = '__legacy__'`,
+      )
+      .bind(username)
+      .run();
   }
 }
 
@@ -233,6 +307,34 @@ export async function getClubSettings(
     .first<ClubSettingsRow>();
 }
 
+export async function getAccountByUsername(
+  db: D1Database,
+  username: string,
+): Promise<AccountRow | null> {
+  return db
+    .prepare(
+      `SELECT id, username, password_hash, session_secret, role, plan, is_active,
+              active_session_id, preferences_json, created_at, updated_at
+       FROM accounts WHERE username = ?`,
+    )
+    .bind(username.toLowerCase())
+    .first<AccountRow>();
+}
+
+export async function getAccountById(
+  db: D1Database,
+  id: string,
+): Promise<AccountRow | null> {
+  return db
+    .prepare(
+      `SELECT id, username, password_hash, session_secret, role, plan, is_active,
+              active_session_id, preferences_json, created_at, updated_at
+       FROM accounts WHERE id = ?`,
+    )
+    .bind(id)
+    .first<AccountRow>();
+}
+
 export async function checkRequestAuth(
   request: Request,
   db: D1Database,
@@ -240,17 +342,21 @@ export async function checkRequestAuth(
   accountConfigured: boolean;
   authenticated: boolean;
   username: string | null;
+  accountId: string | null;
+  role: 'admin' | 'host' | null;
 }> {
-  const settings = await getClubSettings(db);
-  const hasAccount = Boolean(
-    settings?.admin_username && settings?.admin_password_hash,
-  );
+  const admin = await db
+    .prepare("SELECT id FROM accounts WHERE role = 'admin' AND is_active = 1 LIMIT 1")
+    .first<{ id: string }>();
+  const hasAccount = Boolean(admin);
 
   if (!hasAccount) {
     return {
       accountConfigured: false,
-      authenticated: true,
+      authenticated: false,
       username: null,
+      accountId: null,
+      role: null,
     };
   }
 
@@ -259,29 +365,60 @@ export async function checkRequestAuth(
     ? authHeader.slice(7).trim()
     : '';
 
-  if (!token || !settings?.session_secret) {
+  if (!token) {
     return {
       accountConfigured: true,
       authenticated: false,
       username: null,
+      accountId: null,
+      role: null,
     };
   }
 
-  const verified = await verifySessionToken(token, settings.session_secret);
+  const parts = token.split('.');
+  let tokenUsername: string | null = null;
+  if (parts.length === 2 && parts[0]) {
+    try {
+      const payload = JSON.parse(atob(parts[0])) as { u?: string };
+      tokenUsername = payload.u?.toLowerCase() ?? null;
+    } catch {
+      tokenUsername = null;
+    }
+  }
+  const account = tokenUsername
+    ? await getAccountByUsername(db, tokenUsername)
+    : null;
+  if (!account || !account.is_active) {
+    return {
+      accountConfigured: true,
+      authenticated: false,
+      username: null,
+      accountId: null,
+      role: null,
+    };
+  }
+  const verified = await verifySessionToken(token, account.session_secret);
   return {
     accountConfigured: true,
-    authenticated: verified.valid && verified.username === settings.admin_username,
-    username: verified.valid ? verified.username ?? null : null,
+    authenticated: verified.valid && verified.username?.toLowerCase() === account.username,
+    username: verified.valid ? account.username : null,
+    accountId: verified.valid ? account.id : null,
+    role: verified.valid ? account.role : null,
   };
 }
 
 export async function requireManagerAuth(
   request: Request,
   db: D1Database,
-): Promise<{ authorized: true } | { authorized: false; response: Response }> {
+): Promise<
+  | { authorized: true; accountId: string; role: 'admin' | 'host' }
+  | { authorized: false; response: Response }
+> {
   const auth = await checkRequestAuth(request, db);
-  if (auth.authenticated) {
-    return { authorized: true };
+  if (auth.authenticated && auth.accountId) {
+    if (auth.role) {
+      return { authorized: true, accountId: auth.accountId, role: auth.role };
+    }
   }
   return {
     authorized: false,

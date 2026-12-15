@@ -88,7 +88,7 @@ export const PublicViewerPortal: React.FC<PublicViewerPortalProps> = ({
                 onClick={onOpenLogin}
               >
                 <LogIn size={13} />
-                Đăng nhập Acc
+                Đăng nhập Host
               </button>
             )}
           </div>
@@ -112,7 +112,7 @@ export const PublicViewerPortal: React.FC<PublicViewerPortalProps> = ({
                 size={13}
                 style={{ verticalAlign: '-2px', marginRight: 5 }}
               />
-              Chế độ thành viên · Nhấn để xem thông tin:
+              Chế độ xem công khai · Nhấn để xem thông tin:
             </div>
             {!isPreview && (
               <button
@@ -121,7 +121,7 @@ export const PublicViewerPortal: React.FC<PublicViewerPortalProps> = ({
                 style={{ color: 'var(--primary-dark)' }}
                 onClick={onOpenLogin}
               >
-                Đăng nhập Quản lý
+                Đăng nhập Host
               </button>
             )}
           </div>
