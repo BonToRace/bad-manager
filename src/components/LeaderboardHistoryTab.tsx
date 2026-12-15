@@ -47,6 +47,8 @@ export const LeaderboardHistoryTab: React.FC<LeaderboardHistoryTabProps> = ({
   const [editingMatch, setEditingMatch] = useState<Match | null>(null);
   const [editScoreA, setEditScoreA] = useState(0);
   const [editScoreB, setEditScoreB] = useState(0);
+  const [sessionToDelete, setSessionToDelete] =
+    useState<BadmintonSession | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const playerNameMap = useMemo(() => {
@@ -397,6 +399,9 @@ export const LeaderboardHistoryTab: React.FC<LeaderboardHistoryTabProps> = ({
                 Lịch sử các đợt chơi ({sessions.length})
               </h3>
             </div>
+            <p style={{ margin: '0 0 12px', fontSize: 12, color: 'var(--text-muted)' }}>
+              Chi phí, chia tiền và trạng thái thanh toán được tự động lưu theo từng buổi. Admin có thể xóa cả buổi và toàn bộ dữ liệu liên quan.
+            </p>
             <div className="list-stack">
               {[...sessions]
                 .sort((a, b) => b.createdAt - a.createdAt)
@@ -454,11 +459,12 @@ export const LeaderboardHistoryTab: React.FC<LeaderboardHistoryTabProps> = ({
                       {sessions.length > 1 && (
                         <button
                           type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => onDeleteSession(s.id)}
-                          title="Xóa buổi này"
+                          className="btn btn-danger-soft btn-sm"
+                          onClick={() => setSessionToDelete(s)}
+                          title="Xóa toàn bộ buổi, trận đấu và dữ liệu chia tiền"
                         >
                           <Trash2 size={16} color="var(--danger)" />
+                          Xóa buổi
                         </button>
                       )}
                     </div>
@@ -622,6 +628,49 @@ export const LeaderboardHistoryTab: React.FC<LeaderboardHistoryTabProps> = ({
             >
               Lưu tỷ số
             </button>
+          </div>
+        </div>
+      )}
+
+      {sessionToDelete && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setSessionToDelete(null)}
+        >
+          <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <h3 className="card-title">Xóa toàn bộ buổi đánh?</h3>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setSessionToDelete(null)}
+              >
+                Hủy
+              </button>
+            </div>
+            <p style={{ fontSize: 13, lineHeight: 1.5 }}>
+              Buổi <strong>{sessionToDelete.title}</strong> sẽ bị xóa cùng lịch sử trận, tổng chi, chia tiền và trạng thái thanh toán. Thao tác này không thể hoàn tác.
+            </p>
+            <div className="grid-2">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setSessionToDelete(null)}
+              >
+                Giữ lại
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger-soft"
+                onClick={() => {
+                  onDeleteSession(sessionToDelete.id);
+                  setSessionToDelete(null);
+                }}
+              >
+                <Trash2 size={15} />
+                Xóa toàn bộ buổi
+              </button>
+            </div>
           </div>
         </div>
       )}
