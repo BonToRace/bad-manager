@@ -358,7 +358,17 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
     : undefined;
 
   return (
-    <div className="list-stack" style={{ gap: 14 }}>
+    <>
+      {session.isArchived && (
+        <div className="card" role="status" style={{ marginBottom: 14 }}>
+          Buổi này đã kết thúc. Bạn đang xem dữ liệu đã khóa và không thể chỉnh sửa.
+        </div>
+      )}
+      <fieldset
+        className="list-stack"
+        disabled={session.isArchived}
+        style={{ border: 0, gap: 14, margin: 0, minWidth: 0, padding: 0 }}
+      >
       {/* Thiết lập trước trận: Số sân, thể thức & chế độ ghép */}
       <div className="card">
         <div className="card-header">
@@ -1055,7 +1065,7 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
           </h3>
         </div>
         <p style={{ margin: '0 0 12px', fontSize: 12, color: 'var(--text-muted)' }}>
-          Lưu buổi này vào lịch sử và làm trống link khách để không còn hiện hàng chờ, trận đấu hay tiền của buổi vừa xong.
+          Trước khi kết thúc, kiểm tra tab Chia tiền và hoàn tất hoặc hủy các trận còn đang chơi. Tiền và trạng thái thu được tự lưu. Khi xác nhận, buổi sẽ bị khóa; bạn chỉ có thể xem hoặc xóa thủ công trong Lịch sử.
         </p>
         <button
           type="button"
@@ -1315,6 +1325,7 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
           </div>
         </div>
       )}
-    </div>
+      </fieldset>
+    </>
   );
 };

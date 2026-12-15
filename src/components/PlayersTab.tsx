@@ -154,7 +154,17 @@ export const PlayersTab: React.FC<PlayersTabProps> = ({
   };
 
   return (
-    <div className="list-stack" style={{ gap: 14 }}>
+    <>
+      {session.isArchived && (
+        <div className="card" role="status" style={{ marginBottom: 14 }}>
+          Buổi này đã kết thúc. Bạn đang xem dữ liệu đã khóa và không thể chỉnh sửa.
+        </div>
+      )}
+      <fieldset
+        className="list-stack"
+        disabled={session.isArchived}
+        style={{ border: 0, gap: 14, margin: 0, minWidth: 0, padding: 0 }}
+      >
       {/* Thước đo công bằng */}
       <div className="card">
         <div className="card-header">
@@ -536,6 +546,7 @@ export const PlayersTab: React.FC<PlayersTabProps> = ({
           </form>
         </div>
       )}
-    </div>
+      </fieldset>
+    </>
   );
 };

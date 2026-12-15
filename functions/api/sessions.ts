@@ -53,12 +53,18 @@ export const onRequestPut: PagesFunction = async ({ request, env }) => {
     }
     sessionIds.add(session.id);
     const existing = await env.DB.prepare(
-      'SELECT tenant_id FROM sessions WHERE id = ?',
+      'SELECT tenant_id, is_archived FROM sessions WHERE id = ?',
     )
       .bind(session.id)
-      .first<{ tenant_id: string }>();
+      .first<{ tenant_id: string; is_archived: number }>();
     if (existing && existing.tenant_id !== auth.accountId) {
       return jsonResponse({ error: 'ID buổi đánh đã thuộc tài khoản khác' }, 409);
+    }
+    if (existing?.is_archived === 1) {
+      return jsonResponse(
+        { error: 'Buổi đã kết thúc và không thể chỉnh sửa' },
+        409,
+      );
     }
   }
 
@@ -66,7 +72,9 @@ export const onRequestPut: PagesFunction = async ({ request, env }) => {
 
   if (body.replaceAll) {
     statements.push(
-      env.DB.prepare('DELETE FROM sessions WHERE tenant_id = ?').bind(auth.accountId),
+      env.DB.prepare(
+        'DELETE FROM sessions WHERE tenant_id = ? AND is_archived = 0',
+      ).bind(auth.accountId),
     );
   }
 
@@ -91,7 +99,8 @@ export const onRequestPut: PagesFunction = async ({ request, env }) => {
           updated_at = excluded.updated_at,
           ended_at = excluded.ended_at,
           is_archived = excluded.is_archived
-        WHERE sessions.tenant_id = excluded.tenant_id`,
+        WHERE sessions.tenant_id = excluded.tenant_id
+          AND sessions.is_archived = 0`,
       ).bind(
         s.id,
         auth.accountId,
@@ -122,19 +131,27 @@ export const onRequestPut: PagesFunction = async ({ request, env }) => {
     ? JSON.stringify(body.preferences)
     : account?.preferences_json ?? null;
 
-  const nextActiveOwned = !nextActiveId
-    ? true
-    : body.sessions.some((session) => session.id === nextActiveId) ||
-      (!body.replaceAll &&
-        Boolean(
-          await env.DB.prepare(
-            'SELECT id FROM sessions WHERE id = ? AND tenant_id = ?',
-          )
-            .bind(nextActiveId, auth.accountId)
-            .first<{ id: string }>(),
-        ));
-  if (!nextActiveOwned) {
-    return jsonResponse({ error: 'Buổi đang chọn không thuộc tài khoản này' }, 400);
+  const activeSessionInPayload = body.sessions.find(
+    (session) => session.id === nextActiveId,
+  );
+  const activeSessionInDatabase =
+    nextActiveId && !activeSessionInPayload && !body.replaceAll
+      ? await env.DB.prepare(
+          'SELECT id, is_archived FROM sessions WHERE id = ? AND tenant_id = ?',
+        )
+          .bind(nextActiveId, auth.accountId)
+          .first<{ id: string; is_archived: number }>()
+      : null;
+  const nextActiveIsOwned =
+    !nextActiveId || Boolean(activeSessionInPayload || activeSessionInDatabase);
+  const nextActiveIsOpen = activeSessionInPayload
+    ? !activeSessionInPayload.isArchived
+    : !activeSessionInDatabase?.is_archived;
+  if (!nextActiveIsOwned || !nextActiveIsOpen) {
+    return jsonResponse(
+      { error: 'Buổi đang chọn không thuộc tài khoản này hoặc đã kết thúc' },
+      400,
+    );
   }
 
   statements.push(

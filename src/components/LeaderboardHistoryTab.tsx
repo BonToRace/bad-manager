@@ -50,6 +50,7 @@ export const LeaderboardHistoryTab: React.FC<LeaderboardHistoryTabProps> = ({
   const [sessionToDelete, setSessionToDelete] =
     useState<BadmintonSession | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const isReadOnly = Boolean(activeSession.isArchived);
 
   const playerNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -177,6 +178,12 @@ export const LeaderboardHistoryTab: React.FC<LeaderboardHistoryTabProps> = ({
 
       {subTab === 'current' && (
         <>
+          {isReadOnly && (
+            <div className="card" role="status">
+              Buổi này đã kết thúc. Kết quả được khóa ở chế độ chỉ xem; vào tab
+              Lịch sử đợt để xóa buổi nếu cần.
+            </div>
+          )}
           <div className="card">
             <div className="card-header">
               <h2 className="card-title">
@@ -322,7 +329,7 @@ export const LeaderboardHistoryTab: React.FC<LeaderboardHistoryTabProps> = ({
                           </span>
                         </div>
                       </div>
-                      <div style={{ display: 'flex', gap: 2 }}>
+                      {!isReadOnly && <div style={{ display: 'flex', gap: 2 }}>
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm"
@@ -339,7 +346,7 @@ export const LeaderboardHistoryTab: React.FC<LeaderboardHistoryTabProps> = ({
                         >
                           <Trash2 size={15} color="var(--danger)" />
                         </button>
-                      </div>
+                      </div>}
                     </div>
                   );
                 })}
@@ -447,7 +454,9 @@ export const LeaderboardHistoryTab: React.FC<LeaderboardHistoryTabProps> = ({
                           {isCurrent ? (
                             <span className="badge badge-green">Đang mở</span>
                           ) : (
-                            <span className="badge badge-gray">Đã lưu</span>
+                            <span className="badge badge-gray">
+                              {s.isArchived ? 'Đã kết thúc · chỉ xem' : 'Đã lưu'}
+                            </span>
                           )}
                         </div>
                         <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
@@ -566,7 +575,7 @@ export const LeaderboardHistoryTab: React.FC<LeaderboardHistoryTabProps> = ({
       )}
 
       {/* Modal sửa tỷ số trận đã đấu */}
-      {editingMatch && (
+      {editingMatch && !isReadOnly && (
         <div
           className="modal-backdrop"
           onClick={() => setEditingMatch(null)}

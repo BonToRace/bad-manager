@@ -83,9 +83,25 @@ class SessionTestDatabase implements D1Database {
         return this;
       },
       async first<T>() {
-        if (query.includes('SELECT tenant_id FROM sessions WHERE id = ?')) {
+        if (query.includes('SELECT tenant_id, is_archived FROM sessions WHERE id = ?')) {
           const row = sessions.get(String(values[0]));
-          return (row ? { tenant_id: row.tenant_id } : null) as T | null;
+          return (
+            row
+              ? { tenant_id: row.tenant_id, is_archived: row.is_archived }
+              : null
+          ) as T | null;
+        }
+        if (
+          query.includes(
+            'SELECT id, is_archived FROM sessions WHERE id = ? AND tenant_id = ?',
+          )
+        ) {
+          const row = sessions.get(String(values[0]));
+          return (
+            row?.tenant_id === values[1]
+              ? { id: values[0], is_archived: row.is_archived }
+              : null
+          ) as T | null;
         }
         if (query.includes('SELECT id FROM sessions WHERE id = ? AND tenant_id = ?')) {
           const row = sessions.get(String(values[0]));
@@ -111,13 +127,21 @@ class SessionTestDatabase implements D1Database {
       async run() {
         if (query.startsWith('DELETE FROM sessions WHERE tenant_id = ?')) {
           for (const [id, row] of sessions) {
-            if (row.tenant_id === values[0]) sessions.delete(id);
+            if (
+              row.tenant_id === values[0] &&
+              (!query.includes('is_archived = 0') || row.is_archived === 0)
+            ) {
+              sessions.delete(id);
+            }
           }
         } else if (query.startsWith('INSERT INTO sessions')) {
           const [id, tenantId, title, date, courtCount, matchFormat, matchmakingMode,
             players, matches, plannedMatches, billing, createdAt, updatedAt, endedAt, isArchived] = values;
           const current = sessions.get(String(id));
-          if (!current || current.tenant_id === tenantId) {
+          if (
+            !current ||
+            (current.tenant_id === tenantId && current.is_archived === 0)
+          ) {
             sessions.set(String(id), {
               id,
               tenant_id: tenantId,
@@ -240,5 +264,75 @@ describe('tenant-scoped session APIs', () => {
     const body = (await response.json()) as { sessions: Array<{ id: string }> };
 
     expect(body.sessions.map((item) => item.id)).toEqual(['host-a-session']);
+  });
+
+  it('rejects edits to ended sessions and preserves them during full replacements', async () => {
+    await onRequestPut({
+      request: request('host-a', {
+        sessions: [session('ended-session'), session('active-session')],
+        activeSessionId: 'active-session',
+      }),
+      env: { DB: db },
+      params: {},
+    });
+
+    const ended = { ...session('ended-session'), isArchived: true, endedAt: 2 };
+    await onRequestPut({
+      request: request('host-a', {
+        sessions: [ended],
+        activeSessionId: 'active-session',
+      }),
+      env: { DB: db },
+      params: {},
+    });
+
+    const activeArchivedResponse = await onRequestPut({
+      request: request('host-a', {
+        sessions: [],
+        activeSessionId: 'ended-session',
+      }),
+      env: { DB: db },
+      params: {},
+    });
+    expect(activeArchivedResponse.status).toBe(400);
+
+    const attemptedEdit = {
+      ...ended,
+      title: 'Edited after ending',
+      updatedAt: 3,
+      players: [{ id: 'late-player', name: 'Late player' }],
+    };
+    const response = await onRequestPut({
+      request: request('host-a', {
+        sessions: [attemptedEdit],
+        activeSessionId: 'active-session',
+        replaceAll: true,
+      }),
+      env: { DB: db },
+      params: {},
+    });
+
+    expect(response.status).toBe(409);
+    expect(db.sessions.get('ended-session')).toMatchObject({
+      title: 'ended-session',
+      updated_at: 1,
+      players_json: '[]',
+      is_archived: 1,
+    });
+
+    await onRequestPut({
+      request: request('host-a', {
+        sessions: [session('replacement-session')],
+        activeSessionId: 'replacement-session',
+        replaceAll: true,
+      }),
+      env: { DB: db },
+      params: {},
+    });
+    expect(db.sessions.has('active-session')).toBe(false);
+    expect(db.sessions.get('ended-session')).toMatchObject({
+      title: 'ended-session',
+      is_archived: 1,
+    });
   });
 });

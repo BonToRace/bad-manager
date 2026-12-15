@@ -109,7 +109,35 @@ export const BillingTab: React.FC<BillingTabProps> = ({
       : 0;
 
   return (
-    <div className="list-stack" style={{ gap: 14 }}>
+    <>
+      {session.isArchived && (
+        <div
+          className="card"
+          role="status"
+          style={{
+            alignItems: 'center',
+            display: 'flex',
+            justifyContent: 'space-between',
+            gap: 10,
+            marginBottom: 14,
+          }}
+        >
+          <span>Buổi này đã kết thúc. Số tiền và trạng thái thu đã được khóa.</span>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={handleCopySummary}
+          >
+            <Copy size={16} />
+            Copy gửi Zalo
+          </button>
+        </div>
+      )}
+      <fieldset
+        className="list-stack"
+        disabled={session.isArchived}
+        style={{ border: 0, gap: 14, margin: 0, minWidth: 0, padding: 0 }}
+      >
       {/* Tổng kết nhanh */}
       <div
         className="card"
@@ -592,14 +620,16 @@ export const BillingTab: React.FC<BillingTabProps> = ({
             </div>
 
             <div className="grid-2">
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={handleCopySummary}
-              >
-                <Copy size={16} />
-                Copy gửi Zalo
-              </button>
+              {!session.isArchived && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleCopySummary}
+                >
+                  <Copy size={16} />
+                  Copy gửi Zalo
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -612,6 +642,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({
           </>
         )}
       </div>
-    </div>
+      </fieldset>
+    </>
   );
 };

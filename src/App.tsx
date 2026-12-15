@@ -19,6 +19,7 @@ import {
 import { BadmintonSession, Match, PublicSessionView } from './types';
 import { computePlayerStats } from './utils/matchmaking';
 import { buildPublicSessionView } from './utils/publicView';
+import { calculateSessionBill, formatVnd } from './utils/billing';
 import {
   AppState,
   createEmptySession,
@@ -277,6 +278,11 @@ export function App() {
   const updateActiveSession = (
     updater: (prev: BadmintonSession) => BadmintonSession,
   ) => {
+    if (activeSession.isArchived) {
+      setToast('Buổi này đã kết thúc và đang ở chế độ chỉ xem');
+      return;
+    }
+
     setAppState((prev) => {
       let updatedSession: BadmintonSession | null = null;
       const nextSessions = prev.sessions.map((s) => {
@@ -434,12 +440,14 @@ export function App() {
     );
 
     const now = Date.now();
-    const archivedCurrent: BadmintonSession = {
-      ...activeSession,
-      isArchived: true,
-      endedAt: activeSession.endedAt ?? now,
-      updatedAt: now,
-    };
+    const archivedCurrent: BadmintonSession = activeSession.isArchived
+      ? activeSession
+      : {
+          ...activeSession,
+          isArchived: true,
+          endedAt: now,
+          updatedAt: now,
+        };
 
     setAppState((prev) => ({
       activeSessionId: newSession.id,
@@ -456,9 +464,18 @@ export function App() {
   };
 
   const handleEndSession = () => {
+    if (activeSession.isArchived) {
+      setToast('Buổi này đã kết thúc và đang ở chế độ chỉ xem');
+      return;
+    }
+
+    const bill = calculateSessionBill(activeSession, stats);
+    const playingMatches = activeSession.matches.filter(
+      (match) => match.status === 'playing',
+    ).length;
     if (
       !window.confirm(
-        `Kết thúc "${activeSession.title}"? Buổi này sẽ được lưu vào lịch sử và link khách sẽ chuyển sang màn hình trống.`,
+        `Trước khi chốt, hãy kiểm tra tab "Chia tiền"${playingMatches > 0 ? ` và hoàn tất hoặc hủy ${playingMatches} trận đang chơi` : ''}. Tổng chi hiện tại là ${formatVnd(bill.netTotal)}; số tiền và trạng thái đã thu được tự động lưu, không cần nút lưu riêng.\n\nKết thúc "${activeSession.title}" sẽ khóa buổi này ở chế độ chỉ xem và làm mới màn hình khách. Bạn vẫn có thể xóa buổi thủ công trong Lịch sử. Tiếp tục?`,
       )
     ) {
       return;
@@ -516,7 +533,7 @@ export function App() {
     setAppState((prev) => {
       if (syncBackend === 'cloud') {
         const target = prev.sessions.find((s) => s.id === id);
-        if (target) {
+        if (target && !target.isArchived) {
           scheduleCloudSave([target], true, id);
         }
       }
@@ -549,21 +566,46 @@ export function App() {
         setToast('File backup không hợp lệ');
         return;
       }
-      const nextActive = parsed.activeSessionId || parsed.sessions[0].id;
+      const currentArchived = new Map(
+        appState.sessions
+          .filter((session) => session.isArchived)
+          .map((session) => [session.id, session]),
+      );
+      const incomingIds = new Set(parsed.sessions.map((session) => session.id));
+      const importedSessions = [
+        ...parsed.sessions.map(
+          (session) => currentArchived.get(session.id) ?? session,
+        ),
+        ...appState.sessions.filter(
+          (session) => session.isArchived && !incomingIds.has(session.id),
+        ),
+      ];
+      const requestedActiveId = parsed.activeSessionId || importedSessions[0].id;
+      const nextActive =
+        importedSessions.find(
+          (session) =>
+            session.id === requestedActiveId && !session.isArchived,
+        )?.id ??
+        importedSessions.find((session) => !session.isArchived)?.id ??
+        requestedActiveId;
       setAppState({
         activeSessionId: nextActive,
-        sessions: parsed.sessions,
+        sessions: importedSessions,
       });
       if (syncBackend === 'cloud') {
+        const cloudImportSessions = importedSessions.filter(
+          (session) =>
+            !session.isArchived || !currentArchived.has(session.id),
+        );
         void saveSessionsToCloud({
-          sessions: parsed.sessions,
+          sessions: cloudImportSessions,
           activeSessionId: nextActive,
           replaceAll: true,
         }).then((res) => {
           setSyncStatus(res.ok ? 'synced' : 'error');
         });
       }
-      setToast(`Đã khôi phục ${parsed.sessions.length} buổi đánh!`);
+      setToast(`Đã khôi phục ${importedSessions.length} buổi đánh!`);
     } catch {
       setToast('Không đọc được file JSON');
     }

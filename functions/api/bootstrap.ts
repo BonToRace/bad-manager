@@ -50,7 +50,11 @@ export const onRequestGet: PagesFunction = async ({ request, env }) => {
   const sessions = rows.results.map(rowToSession);
   const activeId = account.active_session_id ?? sessions[0]?.id ?? null;
   const activeSession =
-    sessions.find((session) => session.id === activeId) ?? sessions[0] ?? null;
+    sessions.find(
+      (session) => session.id === activeId && !session.isArchived,
+    ) ??
+    sessions.find((session) => !session.isArchived) ??
+    null;
 
   if (!auth.authenticated) {
     return jsonResponse({
