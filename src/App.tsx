@@ -21,6 +21,7 @@ import { computePlayerStats } from './utils/matchmaking';
 import { buildPublicSessionView } from './utils/publicView';
 import {
   AppState,
+  createEmptySession,
   createNewSession,
   generateId,
   loadAppState,
@@ -452,6 +453,42 @@ export function App() {
 
     scheduleCloudSave([newSession, archivedCurrent], true, newSession.id);
     setToast(`Đã lưu "${activeSession.title}" & mở "${cleanTitle}"`);
+  };
+
+  const handleEndSession = () => {
+    if (
+      !window.confirm(
+        `Kết thúc "${activeSession.title}"? Buổi này sẽ được lưu vào lịch sử và link khách sẽ chuyển sang màn hình trống.`,
+      )
+    ) {
+      return;
+    }
+
+    const now = Date.now();
+    const archivedCurrent: BadmintonSession = {
+      ...activeSession,
+      isArchived: true,
+      endedAt: activeSession.endedAt ?? now,
+      updatedAt: now,
+    };
+    const emptySession = createEmptySession(
+      activeSession.courtCount,
+      activeSession.matchFormat,
+      activeSession.matchmakingMode,
+    );
+
+    setAppState((prev) => ({
+      activeSessionId: emptySession.id,
+      sessions: [
+        emptySession,
+        ...prev.sessions.map((session) =>
+          session.id === activeSession.id ? archivedCurrent : session,
+        ),
+      ],
+    }));
+
+    scheduleCloudSave([emptySession, archivedCurrent], true, emptySession.id);
+    setToast('Đã kết thúc buổi; link khách đã được làm mới');
   };
 
   const handleDeleteSession = (id: string) => {
@@ -1055,6 +1092,7 @@ export function App() {
             onGoToPlayersTab={() => setActiveTab('players')}
             onNotify={(msg) => setToast(msg)}
             onSaveWaveAndNew={handleCreateSession}
+            onEndSession={handleEndSession}
           />
         )}
 

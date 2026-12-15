@@ -57,6 +57,7 @@ interface CourtsTabProps {
   onGoToPlayersTab: () => void;
   onNotify: (msg: string) => void;
   onSaveWaveAndNew: (nextTitle: string, carryOverPlayers: boolean) => void;
+  onEndSession: () => void;
 }
 
 const MODE_OPTIONS: Array<{ value: MatchmakingMode; label: string; desc: string }> = [
@@ -89,6 +90,7 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
   onGoToPlayersTab,
   onNotify,
   onSaveWaveAndNew,
+  onEndSession,
 }) => {
   const [showSaveWaveModal, setShowSaveWaveModal] = useState(false);
   const [nextWaveTitle, setNextWaveTitle] = useState('');
@@ -1044,6 +1046,26 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
           </div>
         </div>
       )}
+
+      <div className="card">
+        <div className="card-header">
+          <h3 className="card-title">
+            <Archive size={16} color="var(--text-muted)" />
+            Kết thúc buổi đánh
+          </h3>
+        </div>
+        <p style={{ margin: '0 0 12px', fontSize: 12, color: 'var(--text-muted)' }}>
+          Lưu buổi này vào lịch sử và làm trống link khách để không còn hiện hàng chờ, trận đấu hay tiền của buổi vừa xong.
+        </p>
+        <button
+          type="button"
+          className="btn btn-danger-soft btn-block"
+          onClick={onEndSession}
+        >
+          <Archive size={15} />
+          Kết thúc buổi & làm mới màn hình khách
+        </button>
+      </div>
 
       {/* Modal lưu đợt chơi & mở đợt mới */}
       {showSaveWaveModal && (

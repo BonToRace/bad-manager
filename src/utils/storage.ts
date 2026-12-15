@@ -119,6 +119,39 @@ export function createNewSession(
   };
 }
 
+export function createEmptySession(
+  courtCount: number,
+  matchFormat?: BadmintonSession['matchFormat'],
+  matchmakingMode?: MatchmakingMode,
+): BadmintonSession {
+  const now = Date.now();
+  return {
+    id: generateId(),
+    title: 'Chưa bắt đầu buổi đánh',
+    date: getTodayDateStr(),
+    courtCount,
+    matchFormat: matchFormat ?? 'doubles',
+    matchmakingMode: matchmakingMode ?? 'fair_mix',
+    players: [],
+    matches: [],
+    plannedMatches: [],
+    billing: {
+      ...createDefaultBilling(),
+      courtInputMode: 'total',
+      courtTotalAmount: 0,
+      courtHours: 0,
+      courtHourlyRate: 0,
+      shuttleCount: 0,
+      shuttlePrice: 0,
+      extraExpenses: [],
+      discountAmount: 0,
+      bankNote: '',
+    },
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
 export function createSamplePlayers(): Player[] {
   const presets: Array<{ name: string; skill: number; gender: 'M' | 'F'; role: Player['paymentRole'] }> = [
     { name: 'Minh Anh', skill: 7, gender: 'M', role: 'regular' },
