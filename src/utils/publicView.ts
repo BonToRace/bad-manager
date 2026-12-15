@@ -35,8 +35,17 @@ export function buildPublicSessionView(
     .sort((a, b) => b.sequence - a.sequence)
     .map(mapMatch);
 
+  const plannedMatches = session.plannedMatches ?? [];
+  const plannedPlayerIds = new Set(
+    plannedMatches.flatMap((match) => [...match.teamA, ...match.teamB]),
+  );
   const waitingQueue = session.players
-    .filter((p) => p.isActive && !stats[p.id]?.isCurrentlyPlaying)
+    .filter(
+      (p) =>
+        p.isActive &&
+        !stats[p.id]?.isCurrentlyPlaying &&
+        !plannedPlayerIds.has(p.id),
+    )
     .sort((a, b) => {
       const sa = stats[a.id];
       const sb = stats[b.id];
@@ -58,6 +67,11 @@ export function buildPublicSessionView(
     courtCount: session.courtCount,
     matchFormat: session.matchFormat,
     playingMatches,
+    upcomingMatches: plannedMatches.map((match) => ({
+      id: match.id,
+      teamANames: match.teamA.map((id) => nameMap.get(id) ?? '?'),
+      teamBNames: match.teamB.map((id) => nameMap.get(id) ?? '?'),
+    })),
     finishedMatches,
     waitingQueue,
     billing: {

@@ -10,6 +10,7 @@ export interface SessionRow {
   matchmaking_mode: string;
   players_json: string;
   matches_json: string;
+  planned_matches_json: string | null;
   billing_json: string;
   created_at: number;
   updated_at: number;
@@ -62,6 +63,7 @@ export async function ensureSchema(db: D1Database): Promise<void> {
         matchmaking_mode TEXT NOT NULL,
         players_json TEXT NOT NULL,
         matches_json TEXT NOT NULL,
+        planned_matches_json TEXT NOT NULL DEFAULT '[]',
         billing_json TEXT NOT NULL,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
@@ -70,6 +72,18 @@ export async function ensureSchema(db: D1Database): Promise<void> {
       )
     `),
   ]);
+
+  const sessionInfo = await db
+    .prepare('PRAGMA table_info(sessions)')
+    .all<{ name: string }>();
+  const sessionCols = new Set(sessionInfo.results.map((c) => c.name));
+  if (!sessionCols.has('planned_matches_json')) {
+    await db
+      .prepare(
+        "ALTER TABLE sessions ADD COLUMN planned_matches_json TEXT NOT NULL DEFAULT '[]'",
+      )
+      .run();
+  }
 
   // Nâng cấp an toàn nếu bảng club_settings đã tồn tại từ schema cũ
   const info = await db
@@ -294,6 +308,7 @@ export function rowToSession(row: SessionRow): BadmintonSession {
       | 'skill_tier',
     players: JSON.parse(row.players_json),
     matches: JSON.parse(row.matches_json),
+    plannedMatches: JSON.parse(row.planned_matches_json ?? '[]'),
     billing: JSON.parse(row.billing_json),
     createdAt: row.created_at,
     updatedAt: row.updated_at,

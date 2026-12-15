@@ -4,6 +4,7 @@ import {
   computePlayerStats,
   suggestAllFreeCourts,
   suggestMatchForCourt,
+  suggestPlannedMatches,
 } from './matchmaking';
 import { createDefaultBilling } from './storage';
 
@@ -86,6 +87,47 @@ describe('matchmaking fairness & skill balancing', () => {
     expect(lineup).not.toBeNull();
     // Best split of [2, 3, 8, 9] is (2+9=11) vs (3+8=11) => diff 0
     expect(Math.abs(lineup!.skillA - lineup!.skillB)).toBe(0);
+  });
+
+  it('prefers mixed-gender doubles teams in balanced_teams mode', () => {
+    const players = makePlayers([6, 6, 6, 6]);
+    players[0].gender = 'M';
+    players[1].gender = 'F';
+    players[2].gender = 'M';
+    players[3].gender = 'F';
+    const session = makeSession(players, 1, 'balanced_teams');
+
+    const lineup = suggestMatchForCourt(session, 1);
+    expect(lineup).not.toBeNull();
+
+    for (const team of [lineup!.teamA, lineup!.teamB]) {
+      const genders = team.map((id) => players.find((p) => p.id === id)!.gender);
+      expect(genders).toContain('M');
+      expect(genders).toContain('F');
+    }
+  });
+
+  it('suggests up to three upcoming matches without reusing players', () => {
+    const players = makePlayers(Array(16).fill(5));
+    const session = makeSession(players, 1, 'fair_mix');
+    session.matches = [{
+      id: 'playing',
+      sequence: 1,
+      courtNumber: 1,
+      teamA: ['p1', 'p2'],
+      teamB: ['p3', 'p4'],
+      scoreA: 0,
+      scoreB: 0,
+      status: 'playing',
+      startedAt: 1,
+    }];
+
+    const planned = suggestPlannedMatches(session);
+    const assigned = planned.flatMap((match) => [...match.teamA, ...match.teamB]);
+
+    expect(planned).toHaveLength(3);
+    expect(new Set(assigned).size).toBe(12);
+    expect(assigned.some((id) => ['p1', 'p2', 'p3', 'p4'].includes(id))).toBe(false);
   });
 
   it('groups similar skill levels on the same court in skill_tier mode', () => {

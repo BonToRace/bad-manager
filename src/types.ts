@@ -37,6 +37,12 @@ export interface Match {
   finishedAt?: number;
 }
 
+export interface PlannedMatch {
+  id: string;
+  teamA: string[];
+  teamB: string[];
+}
+
 export interface ExtraExpense {
   id: string;
   label: string;
@@ -77,6 +83,7 @@ export interface BadmintonSession {
   matchmakingMode: MatchmakingMode;
   players: Player[];
   matches: Match[];
+  plannedMatches?: PlannedMatch[];
   billing: BillingConfig;
   createdAt: number;
   updatedAt: number;
@@ -118,6 +125,12 @@ export interface PublicCourtMatch {
   finishedAt?: number;
 }
 
+export interface PublicPlannedMatch {
+  id: string;
+  teamANames: string[];
+  teamBNames: string[];
+}
+
 export interface PublicWaitingPlayer {
   id: string;
   name: string;
@@ -131,6 +144,7 @@ export interface PublicSessionView {
   courtCount: number;
   matchFormat: 'doubles' | 'singles';
   playingMatches: PublicCourtMatch[];
+  upcomingMatches: PublicPlannedMatch[];
   finishedMatches: PublicCourtMatch[];
   waitingQueue: PublicWaitingPlayer[];
   billing: {

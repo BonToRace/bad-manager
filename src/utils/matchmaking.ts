@@ -1,5 +1,7 @@
 import { BadmintonSession, Match, Player, PlayerStats } from '../types';
 
+export const MAX_PLANNED_MATCHES = 3;
+
 export function computePlayerStats(
   players: Player[],
   matches: Match[],
@@ -282,6 +284,17 @@ export function suggestMatchForCourt(
       ) {
         splitCost += teamDiff * 750;
       }
+      if (
+        session.matchmakingMode === 'balanced_teams' &&
+        teamA.length === 2 &&
+        teamB.length === 2 &&
+        group.filter((p) => p.gender === 'M').length === 2 &&
+        group.filter((p) => p.gender === 'F').length === 2 &&
+        (!teamA.some((p) => p.gender === 'M') ||
+          !teamA.some((p) => p.gender === 'F'))
+      ) {
+        splitCost += 15_000;
+      }
       // fair_mix: ghép tự do không xét trình độ, chỉ ưu tiên số trận đều & đổi cặp
 
       // Nhiễu nhỏ để tạo đa dạng khi bấm xáo lại
@@ -318,10 +331,11 @@ export function getFreeCourts(session: BadmintonSession): number[] {
 
 export function suggestAllFreeCourts(
   session: BadmintonSession,
+  extraBusyIds: Set<string> = new Set(),
 ): SuggestedLineup[] {
   const freeCourts = getFreeCourts(session);
   const suggestions: SuggestedLineup[] = [];
-  const busyIds = new Set<string>();
+  const busyIds = new Set(extraBusyIds);
 
   for (const court of freeCourts) {
     const suggestion = suggestMatchForCourt(
@@ -329,6 +343,36 @@ export function suggestAllFreeCourts(
       court,
       busyIds,
       suggestions.length,
+    );
+    if (!suggestion) break;
+    for (const id of [...suggestion.teamA, ...suggestion.teamB]) {
+      busyIds.add(id);
+    }
+    suggestions.push(suggestion);
+  }
+
+  return suggestions;
+}
+
+export function suggestPlannedMatches(
+  session: BadmintonSession,
+  count = MAX_PLANNED_MATCHES,
+): SuggestedLineup[] {
+  const existing = session.plannedMatches ?? [];
+  const availableSlots = Math.max(
+    0,
+    Math.min(count, MAX_PLANNED_MATCHES - existing.length),
+  );
+  const busyIds = new Set(existing.flatMap((match) => [...match.teamA, ...match.teamB]));
+  const courtNumber = getFreeCourts(session)[0] ?? 1;
+  const suggestions: SuggestedLineup[] = [];
+
+  for (let index = 0; index < availableSlots; index += 1) {
+    const suggestion = suggestMatchForCourt(
+      session,
+      courtNumber,
+      busyIds,
+      existing.length + index,
     );
     if (!suggestion) break;
     for (const id of [...suggestion.teamA, ...suggestion.teamB]) {

@@ -268,7 +268,12 @@ export function App() {
   };
 
   const handleStartMatches = (
-    lineups: Array<{ courtNumber: number; teamA: string[]; teamB: string[] }>,
+    lineups: Array<{
+      courtNumber: number;
+      teamA: string[];
+      teamB: string[];
+      plannedMatchId?: string;
+    }>,
   ) => {
     updateActiveSession((prev) => {
       let nextSeq = prev.matches.reduce(
@@ -293,6 +298,10 @@ export function App() {
         ...prev,
         updatedAt: Date.now(),
         matches: [...prev.matches, ...newMatches],
+        plannedMatches: (prev.plannedMatches ?? []).filter(
+          (match) =>
+            !lineups.some((lineup) => lineup.plannedMatchId === match.id),
+        ),
       };
     });
     setToast(

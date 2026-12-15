@@ -13,26 +13,38 @@ import {
   SlidersHorizontal,
   History,
   Archive,
+  ClipboardList,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 import {
   BadmintonSession,
   Match,
   MatchmakingMode,
   Player,
+  PlannedMatch,
   PlayerStats,
 } from '../types';
 import {
   getFreeCourts,
+  MAX_PLANNED_MATCHES,
   suggestAllFreeCourts,
   suggestMatchForCourt,
+  suggestPlannedMatches,
 } from '../utils/matchmaking';
+import { generateId } from '../utils/storage';
 
 interface CourtsTabProps {
   session: BadmintonSession;
   stats: Record<string, PlayerStats>;
   onUpdateSession: (updater: (prev: BadmintonSession) => BadmintonSession) => void;
   onStartMatches: (
-    lineups: Array<{ courtNumber: number; teamA: string[]; teamB: string[] }>,
+    lineups: Array<{
+      courtNumber: number;
+      teamA: string[];
+      teamB: string[];
+      plannedMatchId?: string;
+    }>,
   ) => void;
   onFinishMatch: (matchId: string) => void;
   onCancelMatch: (matchId: string) => void;
@@ -56,7 +68,7 @@ const MODE_OPTIONS: Array<{ value: MatchmakingMode; label: string; desc: string 
   {
     value: 'balanced_teams',
     label: 'Theo trình · Kèo cân',
-    desc: 'Số trận bằng nhau + chia 2 đội có tổng điểm trình cân nhau nhất',
+    desc: 'Cân tổng trình độ và ưu tiên mỗi đội có 1 nam + 1 nữ khi đủ dữ liệu giới tính',
   },
   {
     value: 'skill_tier',
@@ -89,6 +101,7 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
   const [manualCourt, setManualCourt] = useState<number | null>(null);
   const [manualTeamA, setManualTeamA] = useState<string[]>([]);
   const [manualTeamB, setManualTeamB] = useState<string[]>([]);
+  const [editingPlannedId, setEditingPlannedId] = useState<string | null>(null);
 
   const playerMap = useMemo(() => {
     const map = new Map<string, Player>();
@@ -97,13 +110,21 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
   }, [session.players]);
 
   const neededPerCourt = session.matchFormat === 'singles' ? 2 : 4;
+  const plannedMatches = session.plannedMatches ?? [];
+  const plannedPlayerIds = new Set(
+    plannedMatches.flatMap((match) => [...match.teamA, ...match.teamB]),
+  );
   const activePlayers = session.players.filter((p) => p.isActive);
   const playingMatches = session.matches.filter((m) => m.status === 'playing');
   const freeCourts = getFreeCourts(session);
 
   const waitingPlayers = useMemo(() => {
     return activePlayers
-      .filter((p) => !stats[p.id]?.isCurrentlyPlaying)
+      .filter(
+        (p) =>
+          !stats[p.id]?.isCurrentlyPlaying &&
+          !plannedPlayerIds.has(p.id),
+      )
       .sort((a, b) => {
         const sa = stats[a.id];
         const sb = stats[b.id];
@@ -112,7 +133,7 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
         }
         return sa.lastPlayedSequence - sb.lastPlayedSequence;
       });
-  }, [activePlayers, stats]);
+  }, [activePlayers, stats, session.plannedMatches]);
 
   const restingPlayers = session.players.filter((p) => !p.isActive);
   const finishedMatches = useMemo(() => {
@@ -130,7 +151,7 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
   };
 
   const handleAutoAll = () => {
-    const suggestions = suggestAllFreeCourts(session);
+    const suggestions = suggestAllFreeCourts(session, plannedPlayerIds);
     if (suggestions.length > 0) {
       onStartMatches(
         suggestions.map((s) => ({
@@ -143,7 +164,11 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
   };
 
   const handleAutoSingleCourt = (courtNumber: number) => {
-    const suggestion = suggestMatchForCourt(session, courtNumber);
+    const suggestion = suggestMatchForCourt(
+      session,
+      courtNumber,
+      plannedPlayerIds,
+    );
     if (suggestion) {
       onStartMatches([
         {
@@ -173,19 +198,42 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
   };
 
   const togglePlayerActive = (playerId: string) => {
+    const willInvalidatePlan = plannedMatches.some(
+      (match) => [...match.teamA, ...match.teamB].includes(playerId),
+    );
     onUpdateSession((prev) => ({
       ...prev,
       updatedAt: Date.now(),
       players: prev.players.map((p) =>
         p.id === playerId ? { ...p, isActive: !p.isActive } : p,
       ),
+      plannedMatches: (prev.plannedMatches ?? []).filter(
+        (match) =>
+          ![...match.teamA, ...match.teamB].includes(playerId),
+      ),
     }));
+    if (willInvalidatePlan) {
+      onNotify('Đã bỏ trận dự kiến có người chơi vừa tạm nghỉ');
+    }
   };
 
   const openManualModal = (courtNumber: number) => {
+    setEditingPlannedId(null);
     setManualCourt(courtNumber);
     setManualTeamA([]);
     setManualTeamB([]);
+  };
+
+  const openPlannedEdit = (match: PlannedMatch) => {
+    setManualCourt(null);
+    setEditingPlannedId(match.id);
+    setManualTeamA([...match.teamA]);
+    setManualTeamB([...match.teamB]);
+  };
+
+  const closeManualModal = () => {
+    setManualCourt(null);
+    setEditingPlannedId(null);
   };
 
   const assignManualPlayer = (playerId: string) => {
@@ -206,9 +254,23 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
   };
 
   const confirmManualMatch = () => {
-    if (manualCourt === null) return;
     const perTeam = session.matchFormat === 'singles' ? 1 : 2;
     if (manualTeamA.length !== perTeam || manualTeamB.length !== perTeam) return;
+    if (editingPlannedId) {
+      onUpdateSession((prev) => ({
+        ...prev,
+        updatedAt: Date.now(),
+        plannedMatches: (prev.plannedMatches ?? []).map((match) =>
+          match.id === editingPlannedId
+            ? { ...match, teamA: manualTeamA, teamB: manualTeamB }
+            : match,
+        ),
+      }));
+      closeManualModal();
+      onNotify('Đã cập nhật trận dự kiến');
+      return;
+    }
+    if (manualCourt === null) return;
     onStartMatches([
       {
         courtNumber: manualCourt,
@@ -216,8 +278,55 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
         teamB: manualTeamB,
       },
     ]);
-    setManualCourt(null);
+    closeManualModal();
   };
+
+  const addPlannedMatches = () => {
+    const suggestions = suggestPlannedMatches(session);
+    if (suggestions.length === 0) {
+      onNotify(
+        `Cần thêm ít nhất ${neededPerCourt} người chưa có trong trận dự kiến hoặc đang thi đấu`,
+      );
+      return;
+    }
+    const newMatches: PlannedMatch[] = suggestions.map((suggestion) => ({
+      id: generateId(),
+      teamA: suggestion.teamA,
+      teamB: suggestion.teamB,
+    }));
+    onUpdateSession((prev) => ({
+      ...prev,
+      updatedAt: Date.now(),
+      plannedMatches: [...(prev.plannedMatches ?? []), ...newMatches].slice(
+        0,
+        MAX_PLANNED_MATCHES,
+      ),
+    }));
+    onNotify(`Đã tạo ${newMatches.length} trận dự kiến`);
+  };
+
+  const removePlannedMatch = (matchId: string) => {
+    onUpdateSession((prev) => ({
+      ...prev,
+      updatedAt: Date.now(),
+      plannedMatches: (prev.plannedMatches ?? []).filter(
+        (match) => match.id !== matchId,
+      ),
+    }));
+  };
+
+  const reservedByOtherPlans = new Set(
+    plannedMatches
+      .filter((match) => match.id !== editingPlannedId)
+      .flatMap((match) => [...match.teamA, ...match.teamB]),
+  );
+  const manualAvailablePlayers = activePlayers.filter(
+    (player) =>
+      !stats[player.id]?.isCurrentlyPlaying &&
+      (!reservedByOtherPlans.has(player.id) ||
+        manualTeamA.includes(player.id) ||
+        manualTeamB.includes(player.id)),
+  );
 
   const activeModeInfo = MODE_OPTIONS.find(
     (m) => m.value === session.matchmakingMode,
@@ -258,6 +367,8 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
           <div className="segmented" style={{ width: 'auto' }}>
             <button
               type="button"
+              disabled={plannedMatches.length > 0}
+              title={plannedMatches.length > 0 ? 'Xóa trận dự kiến trước khi đổi thể thức' : undefined}
               className={`segmented-btn ${session.matchFormat === 'doubles' ? 'active' : ''}`}
               onClick={() =>
                 onUpdateSession((prev) => ({
@@ -271,6 +382,8 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
             </button>
             <button
               type="button"
+              disabled={plannedMatches.length > 0}
+              title={plannedMatches.length > 0 ? 'Xóa trận dự kiến trước khi đổi thể thức' : undefined}
               className={`segmented-btn ${session.matchFormat === 'singles' ? 'active' : ''}`}
               onClick={() =>
                 onUpdateSession((prev) => ({
@@ -408,6 +521,92 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
             </button>
           )}
         </div>
+      </div>
+
+      <div className="card">
+        <div className="card-header">
+          <h3 className="card-title">
+            <ClipboardList size={16} color="var(--primary)" />
+            Trận dự kiến ({plannedMatches.length}/{MAX_PLANNED_MATCHES})
+          </h3>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={plannedMatches.length >= MAX_PLANNED_MATCHES}
+            onClick={addPlannedMatches}
+          >
+            <Sparkles size={14} />
+            Tạo trận chờ
+          </button>
+        </div>
+        <p style={{ margin: '0 0 10px', fontSize: 12, color: 'var(--text-muted)' }}>
+          Xếp trước tối đa 3 trận. Người đã được xếp sẽ tạm ẩn khỏi hàng chờ; bạn có thể chỉnh đội trước khi đưa vào sân.
+        </p>
+        {plannedMatches.length === 0 ? (
+          <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
+            Chưa có trận nào được xếp trước.
+          </p>
+        ) : (
+          <div className="list-stack">
+            {plannedMatches.map((match, index) => (
+              <div key={match.id} className="player-row">
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginBottom: 3 }}>
+                    Trận chờ #{index + 1}
+                  </div>
+                  <div style={{ fontSize: 13, overflowWrap: 'anywhere' }}>
+                    <strong>
+                      {match.teamA.map((id) => playerMap.get(id)?.name ?? '?').join(' & ')}
+                    </strong>
+                    <span style={{ margin: '0 6px', color: 'var(--text-muted)' }}>vs</span>
+                    <strong>
+                      {match.teamB.map((id) => playerMap.get(id)?.name ?? '?').join(' & ')}
+                    </strong>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => openPlannedEdit(match)}
+                    title="Chỉnh đội"
+                  >
+                    <Pencil size={14} />
+                    Sửa
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={freeCourts.length === 0}
+                    onClick={() =>
+                      onStartMatches([
+                        {
+                          courtNumber: freeCourts[0],
+                          teamA: match.teamA,
+                          teamB: match.teamB,
+                          plannedMatchId: match.id,
+                        },
+                      ])
+                    }
+                    title={freeCourts.length === 0 ? 'Chưa có sân trống' : 'Đưa trận vào sân trống'}
+                  >
+                    <Play size={14} />
+                    Vào sân
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => removePlannedMatch(match.id)}
+                    title="Xóa trận dự kiến"
+                    aria-label={`Xóa trận chờ ${index + 1}`}
+                  >
+                    <Trash2 size={15} color="var(--danger)" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Danh sách các sân */}
@@ -998,18 +1197,22 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
       )}
 
       {/* Modal chọn tay cho sân */}
-      {manualCourt !== null && (
+      {(manualCourt !== null || editingPlannedId !== null) && (
         <div
           className="modal-backdrop"
-          onClick={() => setManualCourt(null)}
+          onClick={closeManualModal}
         >
           <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
             <div className="card-header">
-              <h3 className="card-title">Chọn tay cho Sân {manualCourt}</h3>
+              <h3 className="card-title">
+                {editingPlannedId
+                  ? `Chỉnh đội trận chờ #${plannedMatches.findIndex((match) => match.id === editingPlannedId) + 1}`
+                  : `Chọn tay cho Sân ${manualCourt}`}
+              </h3>
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
-                onClick={() => setManualCourt(null)}
+                onClick={closeManualModal}
               >
                 Hủy
               </button>
@@ -1036,7 +1239,7 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
 
             <div className="field-label">Chạm để thêm / bỏ người chơi</div>
             <div className="list-stack" style={{ marginBottom: 14 }}>
-              {waitingPlayers.map((wp) => {
+              {manualAvailablePlayers.map((wp) => {
                 const inA = manualTeamA.includes(wp.id);
                 const inB = manualTeamB.includes(wp.id);
                 return (
@@ -1074,7 +1277,7 @@ export const CourtsTab: React.FC<CourtsTabProps> = ({
               }
               onClick={confirmManualMatch}
             >
-              Bắt đầu trận đấu
+              {editingPlannedId ? 'Lưu đội dự kiến' : 'Bắt đầu trận đấu'}
             </button>
           </div>
         </div>

@@ -16,6 +16,7 @@ interface UpsertPayload {
     matchmakingMode: string;
     players: unknown[];
     matches: unknown[];
+    plannedMatches?: unknown[];
     billing: Record<string, unknown>;
     createdAt: number;
     updatedAt: number;
@@ -53,9 +54,9 @@ export const onRequestPut: PagesFunction = async ({ request, env }) => {
       env.DB.prepare(
         `INSERT INTO sessions (
           id, title, date, court_count, match_format, matchmaking_mode,
-          players_json, matches_json, billing_json,
+          players_json, matches_json, planned_matches_json, billing_json,
           created_at, updated_at, ended_at, is_archived
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           title = excluded.title,
           date = excluded.date,
@@ -64,6 +65,7 @@ export const onRequestPut: PagesFunction = async ({ request, env }) => {
           matchmaking_mode = excluded.matchmaking_mode,
           players_json = excluded.players_json,
           matches_json = excluded.matches_json,
+          planned_matches_json = excluded.planned_matches_json,
           billing_json = excluded.billing_json,
           updated_at = excluded.updated_at,
           ended_at = excluded.ended_at,
@@ -77,6 +79,7 @@ export const onRequestPut: PagesFunction = async ({ request, env }) => {
         s.matchmakingMode,
         JSON.stringify(s.players ?? []),
         JSON.stringify(s.matches ?? []),
+        JSON.stringify(s.plannedMatches ?? []),
         JSON.stringify(s.billing ?? {}),
         s.createdAt,
         s.updatedAt,

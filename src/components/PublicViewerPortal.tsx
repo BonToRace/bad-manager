@@ -230,6 +230,34 @@ export const PublicViewerPortal: React.FC<PublicViewerPortalProps> = ({
               )}
             </div>
 
+            {/* Trận dự kiến */}
+            {(view.upcomingMatches ?? []).length > 0 && (
+              <div className="card">
+                <div className="card-header">
+                  <h3 className="card-title">
+                    <CalendarDays size={16} color="var(--primary)" />
+                    Trận dự kiến ({view.upcomingMatches.length})
+                  </h3>
+                </div>
+                <div className="list-stack">
+                  {view.upcomingMatches.map((match, index) => (
+                    <div key={match.id} className="player-row">
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginBottom: 3 }}>
+                          Trận chờ #{index + 1}
+                        </div>
+                        <div style={{ fontSize: 13, overflowWrap: 'anywhere' }}>
+                          <strong>{match.teamANames.join(' & ')}</strong>
+                          <span style={{ margin: '0 6px', color: 'var(--text-muted)' }}>vs</span>
+                          <strong>{match.teamBNames.join(' & ')}</strong>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Hàng chờ lượt tiếp theo */}
             <div className="card">
               <div className="card-header">

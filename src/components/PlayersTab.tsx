@@ -46,6 +46,7 @@ export const PlayersTab: React.FC<PlayersTabProps> = ({
 }) => {
   const [nameInput, setNameInput] = useState('');
   const [skillInput, setSkillInput] = useState(5);
+  const [genderInput, setGenderInput] = useState<'M' | 'F' | ''>('');
   const [roleInput, setRoleInput] = useState<PaymentRole>('regular');
   const [editingPlayer, setEditingPlayer] = useState<Player | null>(null);
 
@@ -72,6 +73,7 @@ export const PlayersTab: React.FC<PlayersTabProps> = ({
       id: generateId(),
       name,
       skill: skillInput,
+      ...(genderInput ? { gender: genderInput } : {}),
       isActive: true,
       paymentRole: roleInput,
       paid: false,
@@ -98,13 +100,22 @@ export const PlayersTab: React.FC<PlayersTabProps> = ({
   };
 
   const toggleActive = (playerId: string) => {
+    const invalidatesPlan = (session.plannedMatches ?? []).some((match) =>
+      [...match.teamA, ...match.teamB].includes(playerId),
+    );
     onUpdateSession((prev) => ({
       ...prev,
       updatedAt: Date.now(),
       players: prev.players.map((p) =>
         p.id === playerId ? { ...p, isActive: !p.isActive } : p,
       ),
+      plannedMatches: (prev.plannedMatches ?? []).filter(
+        (match) => ![...match.teamA, ...match.teamB].includes(playerId),
+      ),
     }));
+    if (invalidatesPlan) {
+      onNotify('Đã bỏ trận dự kiến có người chơi vừa tạm nghỉ');
+    }
   };
 
   const deletePlayer = (playerId: string) => {
@@ -113,11 +124,18 @@ export const PlayersTab: React.FC<PlayersTabProps> = ({
       onNotify('Người này đang thi đấu trên sân, hãy kết thúc hoặc hủy trận trước');
       return;
     }
+    const removesPlan = (session.plannedMatches ?? []).some((match) =>
+      [...match.teamA, ...match.teamB].includes(playerId),
+    );
     onUpdateSession((prev) => ({
       ...prev,
       updatedAt: Date.now(),
       players: prev.players.filter((p) => p.id !== playerId),
+      plannedMatches: (prev.plannedMatches ?? []).filter(
+        (match) => ![...match.teamA, ...match.teamB].includes(playerId),
+      ),
     }));
+    if (removesPlan) onNotify('Đã xóa trận dự kiến có người chơi vừa bị xóa');
   };
 
   const saveEditPlayer = (e: React.FormEvent) => {
@@ -235,6 +253,26 @@ export const PlayersTab: React.FC<PlayersTabProps> = ({
           />
         </div>
 
+        <div style={{ marginBottom: 10 }}>
+          <span className="field-label">Giới tính (dùng để ưu tiên đôi nam nữ)</span>
+          <div className="segmented">
+            {([
+              { value: '', label: 'Chưa chọn' },
+              { value: 'M', label: 'Nam' },
+              { value: 'F', label: 'Nữ' },
+            ] as const).map((option) => (
+              <button
+                key={option.value || 'unspecified'}
+                type="button"
+                className={`segmented-btn ${genderInput === option.value ? 'active' : ''}`}
+                onClick={() => setGenderInput(option.value)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <div style={{ marginBottom: 12 }}>
           <span className="field-label">Phân loại đóng tiền</span>
           <div className="segmented">
@@ -305,6 +343,11 @@ export const PlayersTab: React.FC<PlayersTabProps> = ({
                         {p.name}
                       </span>
                       <span className="badge badge-green">Trình {p.skill}</span>
+                      {p.gender && (
+                        <span className="badge badge-gray">
+                          {p.gender === 'M' ? 'Nam' : 'Nữ'}
+                        </span>
+                      )}
                       <span
                         className={`badge ${
                           p.paymentRole === 'guest'
@@ -402,6 +445,31 @@ export const PlayersTab: React.FC<PlayersTabProps> = ({
                   setEditingPlayer({ ...editingPlayer, name: e.target.value })
                 }
               />
+            </div>
+
+            <div style={{ marginBottom: 12 }}>
+              <span className="field-label">Giới tính</span>
+              <div className="segmented">
+                {([
+                  { value: '', label: 'Chưa chọn' },
+                  { value: 'M', label: 'Nam' },
+                  { value: 'F', label: 'Nữ' },
+                ] as const).map((option) => (
+                  <button
+                    key={option.value || 'unspecified'}
+                    type="button"
+                    className={`segmented-btn ${editingPlayer.gender === option.value ? 'active' : ''}`}
+                    onClick={() =>
+                      setEditingPlayer({
+                        ...editingPlayer,
+                        gender: option.value || undefined,
+                      })
+                    }
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div style={{ marginBottom: 12 }}>
