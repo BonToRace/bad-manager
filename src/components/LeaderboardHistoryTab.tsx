@@ -9,10 +9,17 @@ import {
   Upload,
   Edit3,
   BarChart3,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { BadmintonSession, Match, PlayerStats } from '../types';
 import { computePlayerStats } from '../utils/matchmaking';
-import { formatVnd, calculateSessionBill } from '../utils/billing';
+import { formatVnd } from '../utils/billing';
+import {
+  buildFinanceReport,
+  FinanceReportPeriod,
+  getFinanceReportDateRange,
+} from '../utils/financeReport';
 
 interface LeaderboardHistoryTabProps {
   sessions: BadmintonSession[];
@@ -51,6 +58,49 @@ export const LeaderboardHistoryTab: React.FC<LeaderboardHistoryTabProps> = ({
     useState<BadmintonSession | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isReadOnly = Boolean(activeSession.isArchived);
+  const [reportPeriod, setReportPeriod] =
+    useState<FinanceReportPeriod>('month');
+  const [periodOffset, setPeriodOffset] = useState(0);
+  const [customStartDate, setCustomStartDate] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+  });
+  const [customEndDate, setCustomEndDate] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  });
+
+  const reportRange = useMemo(
+    () =>
+      getFinanceReportDateRange(
+        reportPeriod,
+        new Date(),
+        periodOffset,
+        customStartDate,
+        customEndDate,
+      ),
+    [reportPeriod, periodOffset, customStartDate, customEndDate],
+  );
+  const reportStartDate = reportRange.fromDate;
+  const reportEndDate = reportRange.toDate;
+  const report = useMemo(
+    () => buildFinanceReport(sessions, reportStartDate, reportEndDate),
+    [sessions, reportStartDate, reportEndDate],
+  );
+  const reportSessions = useMemo(
+    () =>
+      [...report.sessions].sort(
+        (a, b) =>
+          b.session.date.localeCompare(a.session.date) ||
+          b.session.createdAt - a.session.createdAt,
+      ),
+    [report.sessions],
+  );
+  const invalidReportRange = Boolean(
+    reportStartDate && reportEndDate && reportStartDate > reportEndDate,
+  );
+  const formatReportDate = (date: string) =>
+    new Date(`${date}T12:00:00`).toLocaleDateString('vi-VN');
 
   const playerNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -402,20 +452,166 @@ export const LeaderboardHistoryTab: React.FC<LeaderboardHistoryTabProps> = ({
           <div className="card">
             <div className="card-header">
               <h3 className="card-title">
+                <BarChart3 size={16} color="var(--primary)" />
+                Báo cáo thu chi
+              </h3>
+              <span className="badge badge-gray">{report.sessionCount} buổi</span>
+            </div>
+
+            <div className="grid-2" style={{ marginBottom: 10 }}>
+              <div>
+                <label className="field-label" htmlFor="finance-report-period">
+                  Khoảng thời gian
+                </label>
+                <select
+                  id="finance-report-period"
+                  className="input"
+                  value={reportPeriod}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    if (
+                      value === 'week' ||
+                      value === 'month' ||
+                      value === 'all' ||
+                      value === 'custom'
+                    ) {
+                      setReportPeriod(value);
+                      setPeriodOffset(0);
+                    }
+                  }}
+                >
+                  <option value="week">Tuần này (Thứ 2 – Chủ nhật)</option>
+                  <option value="month">Tháng này</option>
+                  <option value="all">Toàn bộ lịch sử</option>
+                  <option value="custom">Tùy chọn ngày</option>
+                </select>
+                {(reportPeriod === 'week' || reportPeriod === 'month') && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 6,
+                      marginTop: 8,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      aria-label="Kỳ trước"
+                      onClick={() => setPeriodOffset((offset) => offset - 1)}
+                    >
+                      <ChevronLeft size={16} />
+                    </button>
+                    {reportStartDate && reportEndDate && (
+                      <span style={{ fontSize: 12, textAlign: 'center' }}>
+                        {formatReportDate(reportStartDate)} – {formatReportDate(reportEndDate)}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      aria-label="Kỳ tiếp theo"
+                      disabled={periodOffset >= 0}
+                      onClick={() =>
+                        setPeriodOffset((offset) => Math.min(0, offset + 1))
+                      }
+                    >
+                      <ChevronRight size={16} />
+                    </button>
+                  </div>
+                )}
+              </div>
+              {reportPeriod === 'custom' && (
+                <div className="grid-2">
+                  <div>
+                    <label className="field-label" htmlFor="finance-report-from">
+                      Từ ngày
+                    </label>
+                    <input
+                      id="finance-report-from"
+                      className="input"
+                      type="date"
+                      value={customStartDate}
+                      onChange={(e) => setCustomStartDate(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="field-label" htmlFor="finance-report-to">
+                      Đến ngày
+                    </label>
+                    <input
+                      id="finance-report-to"
+                      className="input"
+                      type="date"
+                      value={customEndDate}
+                      onChange={(e) => setCustomEndDate(e.target.value)}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <p style={{ margin: '0 0 10px', fontSize: 12, color: 'var(--text-muted)' }}>
+              Báo cáo tính theo ngày của buổi đánh; gồm các buổi đã kết thúc và buổi đang mở có dữ liệu. Buổi trống mới tạo được bỏ qua.
+            </p>
+            {invalidReportRange && (
+              <p role="alert" style={{ margin: '0 0 10px', color: 'var(--danger)', fontSize: 12 }}>
+                Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.
+              </p>
+            )}
+
+            <div className="grid-2">
+              <div className="stat-tile">
+                <div className="stat-tile-val tabular-nums">{report.sessionCount}</div>
+                <div className="stat-tile-lbl">
+                  Buổi ({report.endedSessionCount} đã kết thúc · {report.openSessionCount} đang mở)
+                </div>
+              </div>
+              <div className="stat-tile">
+                <div className="stat-tile-val tabular-nums">{formatVnd(report.grossExpenses)}</div>
+                <div className="stat-tile-lbl">Chi phí thực tế</div>
+              </div>
+              <div className="stat-tile">
+                <div className="stat-tile-val tabular-nums">{formatVnd(report.collectionDue)}</div>
+                <div className="stat-tile-lbl">Tổng cần thu</div>
+              </div>
+              <div className="stat-tile">
+                <div className="stat-tile-val tabular-nums">{formatVnd(report.collected)}</div>
+                <div className="stat-tile-lbl">Thực thu</div>
+              </div>
+              <div className="stat-tile">
+                <div className="stat-tile-val tabular-nums">{formatVnd(report.outstanding)}</div>
+                <div className="stat-tile-lbl">Còn thiếu</div>
+              </div>
+              <div className="stat-tile">
+                <div className="stat-tile-val tabular-nums">{formatVnd(report.cashDifference)}</div>
+                <div className="stat-tile-lbl">Chênh lệch thu – chi</div>
+              </div>
+            </div>
+            <p style={{ margin: '10px 0 0', fontSize: 12, color: 'var(--text-muted)' }}>
+              Chi phí gồm sân {formatVnd(report.courtExpenses)}, cầu {formatVnd(report.shuttleExpenses)} và phụ phí {formatVnd(report.extraExpenses)}. Quỹ/giảm trừ: {formatVnd(report.discounts)}. Chênh lệch = thực thu trừ chi phí.
+            </p>
+          </div>
+
+          <div className="card">
+            <div className="card-header">
+              <h3 className="card-title">
                 <Calendar size={16} color="var(--primary)" />
-                Lịch sử các đợt chơi ({sessions.length})
+                Lịch sử các đợt chơi ({report.sessionCount})
               </h3>
             </div>
             <p style={{ margin: '0 0 12px', fontSize: 12, color: 'var(--text-muted)' }}>
-              Chi phí, chia tiền và trạng thái thanh toán được tự động lưu theo từng buổi. Admin có thể xóa cả buổi và toàn bộ dữ liệu liên quan.
+              Chi phí, chia tiền và trạng thái thanh toán được tự động lưu theo từng buổi. Bạn có thể xóa buổi và toàn bộ dữ liệu liên quan.
             </p>
-            <div className="list-stack">
-              {[...sessions]
-                .sort((a, b) => b.createdAt - a.createdAt)
-                .map((s) => {
+            {reportSessions.length === 0 || invalidReportRange ? (
+              <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
+                Không có buổi đánh có dữ liệu trong khoảng thời gian này.
+              </p>
+            ) : (
+              <div className="list-stack">
+                {reportSessions.map(({ session: s, bill: sBill }) => {
                   const isCurrent = s.id === activeSession.id;
-                  const sStats = computePlayerStats(s.players, s.matches);
-                  const sBill = calculateSessionBill(s, sStats);
                   const finishedCount = s.matches.filter(
                     (m) => m.status === 'finished',
                   ).length;
@@ -461,7 +657,7 @@ export const LeaderboardHistoryTab: React.FC<LeaderboardHistoryTabProps> = ({
                         </div>
                         <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
                           {s.date} ({startTime}) · {s.courtCount} sân · {s.players.length} người ·{' '}
-                          {finishedCount} trận · {formatVnd(sBill.netTotal)}
+                          {finishedCount} trận · Chi {formatVnd(sBill.grossTotal)} · Thu {formatVnd(sBill.totalCollectedPaid)} · Nợ {formatVnd(sBill.totalUnpaid)}
                         </div>
                       </button>
 
@@ -479,7 +675,8 @@ export const LeaderboardHistoryTab: React.FC<LeaderboardHistoryTabProps> = ({
                     </div>
                   );
                 })}
-            </div>
+              </div>
+            )}
           </div>
 
           {/* Sao lưu / Khôi phục */}
