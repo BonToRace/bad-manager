@@ -989,7 +989,8 @@ export function App() {
               <>
                 <button
                   type="button"
-                  className="header-pill"
+                  className="header-pill header-pill--icon-label"
+                  aria-label="Làm mới dữ liệu từ D1"
                   onClick={() => {
                     void syncFromCloud();
                     setToast('Đã làm mới từ Cloudflare D1');
@@ -1011,7 +1012,9 @@ export function App() {
                 </button>
                 <button
                   type="button"
-                  className="header-pill"
+                  className="header-pill header-pill--icon-label"
+                  title={accountConfigured ? `Tài khoản @${adminUsername ?? 'acc'}` : 'Tạo tài khoản'}
+                  aria-label={accountConfigured ? `Tài khoản @${adminUsername ?? 'acc'}` : 'Tạo tài khoản'}
                   onClick={() => {
                     setAuthError(null);
                     setAuthMode('login');
@@ -1033,8 +1036,9 @@ export function App() {
                 {hostUsername && accountRole && (
                   <button
                     type="button"
-                    className="header-pill"
+                    className="header-pill header-pill--icon-label"
                     title="Sao chép link công khai cho người chơi"
+                    aria-label="Chia sẻ link công khai"
                     onClick={() => {
                       const link = `${window.location.origin}/?host=${encodeURIComponent(hostUsername)}`;
                       void navigator.clipboard.writeText(link).then(
@@ -1050,9 +1054,10 @@ export function App() {
                 {accountRole === 'admin' && (
                   <button
                     type="button"
-                    className="header-pill"
+                    className="header-pill header-pill--icon-label"
                     onClick={() => setShowHostManagement(true)}
                     title="Quản lý tài khoản host"
+                    aria-label="Quản lý tài khoản host"
                   >
                     <ShieldCheck size={12} />
                     <span>Hosts</span>
@@ -1080,6 +1085,8 @@ export function App() {
             <button
               type="button"
               className="header-pill"
+              title={`${activeSession.courtCount} sân`}
+              aria-label={`${activeSession.courtCount} sân, mở cài đặt buổi đánh`}
               onClick={() => setShowSessionModal(true)}
             >
               <MapPin size={13} />
